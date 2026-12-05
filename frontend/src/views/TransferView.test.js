@@ -122,6 +122,26 @@ describe('结构化任务原因', () => {
     expect(api.ResumeUploadReviewed).toHaveBeenCalledExactlyOnceWith(task.UploadID)
   })
 
+  it('上传列表支持多选批量移除与右键菜单', async () => {
+    const uploads = ['a', 'b', 'c'].map((id) => ({ UploadID: id, user_id: 'u', Info: { name: `${id}.txt`, localFilePath: `D:/${id}.txt` }, Upload: { IsFailed: true, failedMessage: 'HTTP 500', issue: { code: 'REMOTE_UNAVAILABLE', message: '网盘服务暂时不可用' } } }))
+    api.ListUploads.mockResolvedValue(uploads)
+    wrapper = mount(TransferView, { global: { stubs: { UiIcon: true } } })
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text().includes('正在上传')).trigger('click')
+    await wrapper.get('[title="全选"]').trigger('click')
+    expect(wrapper.text()).toContain('已选 3 项')
+    await wrapper.findAll('button').find(button => button.text().startsWith('移除 (')).trigger('click')
+    await flushPromises()
+    expect(api.RemoveUpload).toHaveBeenCalledTimes(3)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    api.ListUploads.mockResolvedValue(uploads.slice(0, 1))
+    await wrapper.findAll('.taskrow')[0].trigger('contextmenu', { clientX: 10, clientY: 10 })
+    const items = [...document.querySelectorAll('.ctx-menu [role="menuitem"]')].map(item => item.textContent.trim())
+    expect(items).toContain('重试')
+    expect(items).toContain('打开所在目录')
+    expect(items).toContain('移除')
+  })
+
   it('移除待核对上传需要确认，普通失败上传直接移除并删除记录', async () => {
     const review = { UploadID: 'review-upload', user_id: 'u', Info: { name: '待核对.txt' }, Upload: { IsFailed: true, attempt: { state: 'unknown' }, issue: { code: 'UPLOAD_RESULT_UNKNOWN', message: '网盘可能已收到文件' } } }
     const failed = { UploadID: 'failed-upload', user_id: 'u', Info: { name: '失败.txt' }, Upload: { IsFailed: true, failedMessage: 'HTTP 429', issue: { code: 'PROVIDER_COOLDOWN', message: '请求过于频繁', action: 'wait' } } }

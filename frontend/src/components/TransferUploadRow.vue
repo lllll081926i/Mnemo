@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import { formatSpeed } from '../api'
 import { taskErrorText } from '../task-notices'
 import UiIcon from './UiIcon.vue'
-import TaskIssue from './TaskIssue.vue'
 
 const props = defineProps({
   task: { type: Object, required: true },
@@ -11,10 +10,12 @@ const props = defineProps({
   icon: { type: String, required: true },
   size: { type: String, default: '' },
   needsReview: Boolean,
+  selected: Boolean,
 })
-const emit = defineEmits(['navigate', 'resume', 'review', 'remove'])
+const emit = defineEmits(['navigate', 'resume', 'review', 'remove', 'reveal', 'select', 'toggle', 'context'])
 
 const upload = computed(() => props.task.Upload || {})
+const localPath = computed(() => props.task.Info?.localFilePath || '')
 const inactive = computed(() => !upload.value.IsDowning && (upload.value.IsFailed || upload.value.IsStop))
 const status = computed(() => {
   const current = upload.value
@@ -37,7 +38,7 @@ const progress = computed(() => {
   return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
 })
 const speed = computed(() => upload.value.DownSpeedStr || formatSpeed(upload.value.DownSpeed || 0))
-// 停止或失败的原因直接显示在任务行内；「查看通知」只负责补充处理建议。
+// 停止或失败的原因直接显示在任务行内。
 const reason = computed(() => {
   if (!inactive.value || upload.value.IsCompleted) return ''
   if (props.needsReview) return upload.value.issue?.message || '网盘可能已接收文件，请先打开目标目录确认'
@@ -51,12 +52,16 @@ function openTarget() {
 </script>
 
 <template>
-  <div class="taskrow">
-    <div class="rangselect"></div>
+  <div class="taskrow" :class="{ selected }" @click="emit('select', $event)" @contextmenu.prevent="emit('context', $event)">
+    <div class="rangselect">
+      <button class="btn-circle" :class="{ on: selected }" :aria-label="`选择 ${name}`" :aria-pressed="selected" type="button" @click.stop="emit('toggle')">
+        <UiIcon :name="selected ? 'check' : 'plus'" :size="13" />
+      </button>
+    </div>
     <div class="fileicon" :class="'ft-' + icon"><UiIcon :name="icon" :size="20" /></div>
     <div class="filename">
-      <div>{{ name }}</div>
-      <div class="fsub">{{ task.Info?.localFilePath || '' }}</div>
+      <div :title="name">{{ name }}</div>
+      <div class="fsub" :title="localPath">{{ localPath }}</div>
     </div>
     <div class="filesize">{{ size }}</div>
     <div class="downprogress">
@@ -69,7 +74,7 @@ function openTarget() {
       </div>
     </div>
     <div class="downspeed">{{ speed }}</div>
-    <div class="tactions">
+    <div class="tactions" @click.stop>
       <template v-if="needsReview">
         <button class="btn sm" title="打开上传目标目录" @click="openTarget">目标目录</button>
         <button class="btn sm" title="确认目标目录中没有此文件后重新上传" @click="emit('review', task)">重新上传</button>
@@ -77,6 +82,7 @@ function openTarget() {
       <template v-else-if="inactive">
         <button class="btn-circle" title="重试上传" @click="emit('resume', task)"><UiIcon name="refresh" :size="14" /></button>
       </template>
+      <button v-if="localPath" class="btn-circle" title="打开所在目录" @click="emit('reveal', task)"><UiIcon name="folder" :size="14" /></button>
       <button class="btn-circle danger" :title="needsReview ? '移除任务，不再提醒核对' : '移除任务'" @click="emit('remove', task)"><UiIcon name="x-circle" :size="14" /></button>
     </div>
   </div>

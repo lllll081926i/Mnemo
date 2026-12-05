@@ -1312,18 +1312,6 @@ html.dark .account-rail.expanded .rail-list:not(.has-indicator) .rail-item.activ
 .search-quick-wrap .sq-clear:hover { background: var(--bg-active); color: var(--text-primary); }
 .search-quick-wrap .sq-clear:active { transform: scale(.9); }
 
-/* 上传选择卡片（文件 / 文件夹） */
-.uppick { display: flex; gap: 10px; }
-.uppick-card {
-  flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 16px 10px; border: 1px solid var(--control-border); border-radius: var(--radius-lg);
-  background: var(--control-bg); color: var(--text-secondary); cursor: pointer; font-family: inherit;
-  transition: border-color 100ms var(--motion-ease), background-color 100ms var(--motion-ease), color 100ms var(--motion-ease);
-}
-.uppick-card:hover { border-color: var(--color-primary); background: var(--bg-active); color: var(--color-primary); }
-.uppick-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
-.uppick-desc { font-size: 11px; color: var(--text-tertiary); }
-
 /* 选择管理组（全选框 + 已选中计数 + 区间/反向/取消） */
 .sel-mgmt { gap: 6px; }
 .sel-mgmt .selectInfo { font-size: 13px; white-space: nowrap; color: var(--text-secondary); }

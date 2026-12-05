@@ -46,8 +46,8 @@ const progress = computed(() => downProgress(props.task))
       <button v-if="canPause" class="btn-circle" title="暂停" @click="emit('pause', task)"><UiIcon name="pause" :size="14" /></button>
       <button v-else-if="task.status === 'paused' || task.status === 'failed'" class="btn-circle" :title="task.status === 'failed' ? '重试' : '继续'" @click="emit('resume', task)"><UiIcon name="play" :size="14" /></button>
       <button v-if="task.localPath" class="btn-circle" title="打开所在目录" @click="emit('reveal', task)"><UiIcon name="folder" :size="14" /></button>
-      <button v-if="task.status !== 'canceled'" class="btn-circle danger" title="取消" @click="emit('cancel', task)"><UiIcon name="x-circle" :size="14" /></button>
-      <button class="btn-circle danger" title="删除记录" @click="emit('remove', task)"><UiIcon name="trash" :size="14" /></button>
+      <button v-if="canPause" class="btn-circle danger" title="取消" @click="emit('cancel', task)"><UiIcon name="x-circle" :size="14" /></button>
+      <button v-else class="btn-circle danger" title="移除任务" @click="emit('remove', task)"><UiIcon name="trash" :size="14" /></button>
     </div>
   </div>
 </template>

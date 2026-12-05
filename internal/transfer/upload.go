@@ -913,25 +913,29 @@ func (q *UploadQueue) resumeUpload(id string, reviewed bool) error {
 // reminder remains.
 func (q *UploadQueue) Remove(id string) error {
 	q.recoveryMu.Lock()
-	defer q.recoveryMu.Unlock()
 	q.mu.Lock()
 	run := q.runs[id]
 	if run != nil {
 		run.cancel()
 	}
-	if _, ok := q.jobs[id]; !ok {
-		q.mu.Unlock()
-		if run != nil {
-			<-run.done
-		}
-		return nil
-	}
+	_, exists := q.jobs[id]
 	delete(q.jobs, id)
 	delete(q.lastPersist, id)
 	delete(q.generations, id)
 	delete(q.lastProgress, id)
 	delete(q.speedSamples, id)
 	q.mu.Unlock()
+	q.recoveryMu.Unlock()
+	// The worker persists its final state before it exits, so the stored
+	// record is removed only after the worker has stopped. Waiting outside the
+	// locks keeps a slow provider cancellation from blocking Resume on other
+	// jobs.
+	if run != nil {
+		<-run.done
+	}
+	if !exists {
+		return nil
+	}
 	// The worker persists its final state before it exits, so the stored
 	// record is removed only after the worker has stopped.
 	if run != nil {

@@ -1394,7 +1394,7 @@ function selIds() { return selected.value.map((f) => f.file_id) }
 
 let running = false
 async function run(fn, okMsg) {
-  if (running) return false
+  if (running) { emit('toast', '上一操作仍在进行，请稍候', 'info'); return false }
   running = true
   const snapUid = uid.value, snapDid = did.value, snapMode = mode.value, snapDir = dirId.value
   try {
@@ -1419,7 +1419,7 @@ async function run(fn, okMsg) {
 async function doDownload(list, skipExisting = false) {
   const targets = uniqueFileSelection(list || selected.value)
   if (!targets.length) { emit('toast', '请选择要下载的文件或文件夹', 'error'); return }
-  if (running) return
+  if (running) { emit('toast', '上一操作仍在进行，请稍候', 'info'); return }
   running = true
   const snapUid = uid.value, snapDid = did.value
   let completed = 0
@@ -1632,7 +1632,6 @@ async function doShare() {
 }
 
 // 上传：原生文件/目录选择器（选择文件夹时后端递归入队），停留当前页 + toast
-const uploadPickModal = ref(false) // 上传前的小弹窗：选文件还是文件夹
 const conflictModal = ref(null) // { names, onPolicy }
 function uploadDestination() { return { user: uid.value, drive: did.value, dir: dirId.value } }
 function uploadDestinationMatches(destination) {
@@ -1701,7 +1700,6 @@ function ensureUploadDestination(destination) {
 }
 watch(() => [uid.value, did.value, dirId.value, mode.value], () => {
   if (conflictModal.value) conflictModal.value.onPolicy(null)
-  uploadPickModal.value = false
 })
 
 async function checkUploadConflict(paths, destination) {
@@ -2067,7 +2065,7 @@ function openMkdirModal() {
 }
 
 function openUploadModal() {
-  uploadPickModal.value = true
+  pickUploadFiles()
 }
 
 function snapshot() {
@@ -2397,7 +2395,10 @@ onBeforeUnmount(() => {
             </div>
             <div class="toppanbtn pan-directory-actions" v-if="!selectedCount && mode === 'list' && (caps.createFolder || caps.upload || fileClipboard)">
               <button v-if="caps.createFolder" class="tbtn sm" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" @click="inputText = ''; modal = 'mkdir'"><UiIcon name="plus" :size="14" /><span class="pan-compact-label">新建</span></button>
-              <button v-if="caps.upload" class="tbtn sm" title="上传 (Ctrl+U)" aria-label="上传" @click="uploadPickModal = true"><UiIcon name="upload" :size="14" /><span class="pan-compact-label">上传</span></button>
+              <template v-if="caps.upload">
+              <button class="tbtn sm" title="上传文件 (Ctrl+U)" aria-label="上传文件" @click="pickUploadFiles"><UiIcon name="upload" :size="14" /><span class="pan-compact-label">上传</span></button>
+              <button class="tbtn sm icon" title="上传文件夹" aria-label="上传文件夹" @click="pickUploadFolder"><UiIcon name="chevron-down" :size="13" /></button>
+            </template>
               <button v-if="fileClipboard" class="tbtn sm" :disabled="clipboardBusy || !!fileClipboard.jobId" title="粘贴到当前目录 (Ctrl/⌘+V)" @click="pasteFiles"><UiIcon name="copy" :size="14" />粘贴 {{ fileClipboard.files.length }}</button>
               <button v-if="fileClipboard" class="tbtn icon" :disabled="clipboardBusy" title="清空剪贴板" @click="clearFileClipboard"><UiIcon name="close" :size="14" /></button>
             </div>
@@ -2644,17 +2645,7 @@ onBeforeUnmount(() => {
       </div>
     </teleport>
 
-    <!-- 上传前选择：文件 / 文件夹 -->
-    <Modal v-if="uploadPickModal" title="上传" width="360px" @close="uploadPickModal = false">
-      <div class="uppick">
-        <button class="uppick-card" @click="uploadPickModal = false; pickUploadFiles()">
-          <UiIcon name="file" :size="24" /><span class="uppick-name">上传文件</span><span class="uppick-desc">支持单选或多选文件</span>
-        </button>
-        <button class="uppick-card" @click="uploadPickModal = false; pickUploadFolder()">
-          <UiIcon name="folder" :size="24" /><span class="uppick-name">上传文件夹</span><span class="uppick-desc">上传完整文件夹内容</span>
-        </button>
-      </div>
-    </Modal>
+
 
     <!-- 新建文件夹 -->
     <Modal v-if="modal === 'mkdir'" title="新建文件夹" @close="modal = null">

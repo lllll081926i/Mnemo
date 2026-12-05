@@ -279,15 +279,23 @@ func (s *Store) readJSON(name string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-// writeJSON persists a collection atomically (tmp + rename).
+// writeJSON persists a user-facing configuration file atomically (tmp +
+// rename). Indentation is kept because settings.json may be edited by hand.
 func (s *Store) writeJSON(name string, v any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.writeJSONUnlocked(name, v)
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return durableWrite(s.path(name), b)
 }
 
+// writeJSONUnlocked persists an internal collection file. Task lists, caches
+// and histories are rewritten on every progress checkpoint, so they use
+// compact encoding to keep the serialized size and write cost down.
 func (s *Store) writeJSONUnlocked(name string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}

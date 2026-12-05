@@ -580,6 +580,74 @@ function uploadNeedsReview(task) {
   return ['pending', 'unknown'].includes(task.Upload?.attempt?.state) || task.Upload?.issue?.code === 'UPLOAD_RESULT_UNKNOWN'
 }
 
+const selectedUploads = computed(() => activeUploads.value.filter((t) => selectedIds.value.has(t.UploadID)))
+const allUploadsSelected = computed(() => activeUploads.value.length > 0 && activeUploads.value.every((t) => selectedIds.value.has(t.UploadID)))
+function toggleSelectAllUploads() {
+  selectedIds.value = allUploadsSelected.value ? new Set() : new Set(activeUploads.value.map((t) => t.UploadID))
+}
+function revealUpload(task) {
+  const localPath = task.Info?.localFilePath
+  if (!localPath) return
+  reveal({ localPath })
+}
+async function batchRemoveUploads() {
+  const tasks = selectedUploads.value
+  const needsConfirm = tasks.some((t) => t.Upload?.IsDowning || uploadNeedsReview(t))
+  const run = async () => {
+    for (const task of tasks) await doRemoveUpload(task.UploadID)
+    selectedIds.value = new Set()
+  }
+  if (!needsConfirm) return run()
+  askConfirm(`确定移除 ${tasks.length} 个上传任务？正在上传的任务会立即停止；待核对的任务移除后不再提醒，不会删除网盘上的文件。`, run, { danger: true, title: '移除上传任务', okText: '移除' })
+}
+async function batchResumeUploads() {
+  const tasks = selectedUploads.value.filter((t) => !uploadNeedsReview(t) && !t.Upload?.IsDowning && !t.Upload?.IsCompleted)
+  let resumed = 0
+  for (const task of tasks) {
+    try { await ResumeUpload(task.UploadID); resumed++ } catch (e) { emit('toast', String(e), 'error') }
+  }
+  if (resumed) emit('toast', `已恢复 ${resumed} 个上传任务`, 'success')
+  selectedIds.value = new Set()
+  await refresh()
+}
+function onUploadCtx(e, task) {
+  ctx.value = { show: true, x: e.clientX, y: e.clientY, task }
+}
+const uploadCtxItems = computed(() => {
+  const t = ctx.value.task
+  if (!t) return []
+  const batch = selectedIds.value.has(t.UploadID) && selectedUploads.value.length > 1
+  const count = batch ? selectedUploads.value.length : 1
+  const items = []
+  const review = uploadNeedsReview(t)
+  if (!review && !t.Upload?.IsDowning && !t.Upload?.IsCompleted) items.push({ icon: 'play', label: count > 1 ? `重试 (${count})` : '重试', action: 'resume' })
+  if (review) {
+    items.push({ icon: 'folder', label: '打开目标目录', action: 'target' })
+    items.push({ icon: 'refresh', label: '重新上传', action: 'review' })
+  }
+  if (t.Info?.localFilePath) items.push({ icon: 'folder', label: '打开所在目录', action: 'reveal' })
+  items.push({ sep: true })
+  items.push({ icon: 'x-circle', label: count > 1 ? `移除 (${count})` : '移除', danger: true, action: 'remove' })
+  return items
+})
+function onUploadCtxSelect(action) {
+  const t = ctx.value.task
+  if (!t) return
+  const batch = selectedIds.value.has(t.UploadID) && selectedUploads.value.length > 1
+  if (action === 'resume') {
+    if (batch) batchResumeUploads()
+    else resumeUploadTask(t)
+  } else if (action === 'review') reviewAndResumeUpload(t)
+  else if (action === 'target') {
+    const { user_id, Info } = t
+    emit('navigate', { userId: user_id, driveId: Info?.drive_id, dirId: t.Upload?.attempt?.parentId || Info?.parent_file_id, name: '上传目标' })
+  } else if (action === 'reveal') revealUpload(t)
+  else if (action === 'remove') {
+    if (batch) batchRemoveUploads()
+    else removeUploadTask(t)
+  }
+}
+
 // 待核对任务：用户已确认目标目录没有该文件，清除回执后重新上传。
 function reviewAndResumeUpload(task) {
   askConfirm(`请先打开「目标目录」确认「${upName(task)}」不存在。确认后将从头上传；如果网盘上已有同名文件，可能产生重复或按冲突策略处理。`, async () => {
@@ -1355,6 +1423,11 @@ onBeforeUnmount(() => {
         <!-- 正在上传 -->
         <template v-else-if="menu === 'uploading'">
           <div class="toppanbtns">
+            <div class="toppanbtn" v-if="selectedUploads.length">
+              <button class="tbtn" :disabled="!selectedUploads.some((t) => !uploadNeedsReview(t) && !t.Upload?.IsDowning && !t.Upload?.IsCompleted)" @click="batchResumeUploads"><UiIcon name="play" :size="14" />重试 ({{ selectedUploads.length }})</button>
+              <button class="tbtn danger" @click="batchRemoveUploads"><UiIcon name="x-circle" :size="14" />移除 ({{ selectedUploads.length }})</button>
+              <button class="tbtn" @click="selectedIds = new Set()">清除选择</button>
+            </div>
             <div class="toolbar-spacer"></div>
             <div class="toppanbtn">
               <span class="search-quick-wrap">
@@ -1363,6 +1436,19 @@ onBeforeUnmount(() => {
                 <button v-if="taskFilterRaw" class="sq-clear" title="清空筛选" @click="taskFilterRaw = ''"><UiIcon name="close" :size="11" /></button>
               </span>
             </div>
+          </div>
+          <div class="toppanarea">
+            <div class="sel-all-wrap">
+              <button class="btn-circle" :class="{ on: allUploadsSelected }" title="全选" @click="toggleSelectAllUploads">
+                <UiIcon :name="allUploadsSelected ? 'minus' : 'check'" :size="15" />
+              </button>
+            </div>
+            <div class="selectInfo">{{ selectedUploads.length ? `已选 ${selectedUploads.length} 项 / ` : '' }}共 {{ activeUploads.length }} 项</div>
+            <div class="toolbar-spacer"></div>
+            <div class="cell" style="width:88px">大小</div>
+            <div class="cell" style="width:212px">进度</div>
+            <div class="cell" style="width:86px">速度</div>
+            <div class="cell" style="width:80px">操作</div>
           </div>
           <div class="file-list">
             <TransferUploadRow
@@ -1373,9 +1459,14 @@ onBeforeUnmount(() => {
               :icon="iconOf({ name: upName(task) })"
               :size="upSize(task)"
               :needs-review="uploadNeedsReview(task)"
+              :selected="selectedIds.has(task.UploadID)"
+              @select="onItemClick($event, task.UploadID)"
+              @toggle="toggleSelect(task.UploadID)"
+              @context="onUploadCtx($event, task)"
               @navigate="emit('navigate', $event)"
               @resume="resumeUploadTask"
               @review="reviewAndResumeUpload"
+              @reveal="revealUpload"
               @remove="removeUploadTask"
             />
             <div v-if="!activeUploads.length" class="workspace-empty-state">
@@ -1571,9 +1662,9 @@ onBeforeUnmount(() => {
     <!-- 右键菜单 -->
     <ContextMenu
       v-if="ctx.show"
-      :x="ctx.x" :y="ctx.y" :items="ctxItems"
+      :x="ctx.x" :y="ctx.y" :items="ctx.task?.UploadID ? uploadCtxItems : ctxItems"
       @close="ctx.show = false"
-      @select="onCtxSelect"
+      @select="ctx.task?.UploadID ? onUploadCtxSelect($event) : onCtxSelect($event)"
     />
 
     <!-- 任务详情弹窗 -->
