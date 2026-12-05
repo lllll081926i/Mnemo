@@ -1725,6 +1725,15 @@ func (a *App) CancelUpload(id string) {
 	}
 }
 
+// RemoveUpload discards an upload task and its submission receipt. A running
+// upload is canceled before the record is deleted.
+func (a *App) RemoveUpload(id string) error {
+	if uploads := a.uploadQueue(); uploads != nil {
+		return uploads.Remove(id)
+	}
+	return nil
+}
+
 // ClearUploads removes finished uploads.
 func (a *App) ClearUploads() error {
 	if uploads := a.uploadQueue(); uploads != nil {

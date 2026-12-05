@@ -25,7 +25,7 @@ export function taskFailureNotice(reason, action, issue, context = {}) {
     ? { category: categories[issue.code] || 'unknown', type: 'warn', message: issue.message }
     : driveErrorNotice(reason, action)
   if (issue?.code === 'USER_CANCELED') return { ...notice, silent: true }
-  if (issue?.code === 'UPLOAD_RESULT_UNKNOWN') notice.message = '上传结果尚未确认，请先核对目标目录；确认文件不存在后，再选择“核对后重试”，避免重复上传'
+  if (issue?.code === 'UPLOAD_RESULT_UNKNOWN') notice.message = '网盘可能已收到文件，暂不能直接重试，以避免重复上传。请打开目标目录确认：文件已存在则直接移除任务；文件不存在再选择「重新上传」'
   else if (issue?.code !== 'UPLOAD_CREDENTIAL_SAVE_FAILED' && actions[issue?.action] && !notice.message.includes(actions[issue.action])) notice.message += `。${actions[issue.action]}`
   const retryTime = new Date(Number(issue?.retryAt) * 1000)
   if (issue?.retryAt > 0 && Number.isFinite(retryTime.getTime())) notice.message += `。参考恢复时间：${retryTime.toLocaleString()}（到时不代表已解除限制）`

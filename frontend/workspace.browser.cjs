@@ -1538,7 +1538,7 @@ async function main() {
       await page.getByRole('tab', { name: /正在上传/ }).click()
       const first = page.getByRole('progressbar', { name: /上传资料 0：/ })
       const second = page.getByRole('progressbar', { name: /上传资料 1：/ })
-      const cancel = page.locator('.taskrow').first().getByTitle('取消上传')
+      const cancel = page.locator('.taskrow').first().getByTitle('移除任务')
       await first.waitFor()
       await cancel.focus()
       const motion = await first.evaluate(element => new Promise(resolve => {
@@ -1947,7 +1947,7 @@ async function main() {
     }
     if (process.env.QA_TASK_ISSUE_ONLY === '1') {
       await page.evaluate(() => window.runtime.EventsEmit('transfer:event', { kind: 'upload', task: { id: 'background-upload', user_id: 'webdav:account-0', status: 'failed', issue: { code: 'UPLOAD_RESULT_UNKNOWN', message: '网盘可能已接收文件', action: 'check_target' } } }))
-      await page.locator('.toast').filter({ hasText: '上传结果尚未确认' }).waitFor()
+      await page.locator('.toast').filter({ hasText: '网盘可能已收到文件' }).waitFor()
       assert.equal(await page.locator('.toast').filter({ hasText: 'UPLOAD_RESULT_UNKNOWN' }).count(), 0, '通知不能暴露内部错误码')
       await page.evaluate(() => {
         window.go.app.App.ListDownloads = async () => [{ id: 'network-task', user_id: 'webdav:account-0', name: '网络失败任务.txt', status: 'failed', error: 'HTTP 401', issue: { code: 'NETWORK_UNAVAILABLE', message: '网络请求中断', action: 'network_settings' } }]

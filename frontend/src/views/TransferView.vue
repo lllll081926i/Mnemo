@@ -4,7 +4,7 @@ import {
   ListDownloads, ListUploads,
   PauseDownload, ResumeDownload, CancelDownload, ClearDownloads,
   RemoveDownload, PrioritizeDownload, OpenFile,
-  CancelUpload, ClearUploads, DownloadURL, ResumeUpload, ResumeUploadReviewed,
+  ClearUploads, DownloadURL, ResumeUpload, ResumeUploadReviewed, RemoveUpload,
   ListOfflineTasks, refreshOfflineTasks, OfflineDownload, DeleteOfflineTask,
   ListMigrateJobs, CancelMigrate, ResumeMigrate, DeleteMigrateJob, ClearMigrateJobs,
   EventsOn, RevealInFolder,
@@ -539,26 +539,36 @@ async function clearAllDoneUploads() {
   }
 }
 
-// 取消/重试上传
-async function cancelUploadTask(t) {
+// 移除上传任务：从队列和本地记录中删除；正在上传的任务先停止。
+async function removeUploadTask(t) {
   const id = t.UploadID
-  const origList = [...uploads.value]
-  uploads.value = uploads.value.filter((x) => x.UploadID !== id)
+  const run = () => doRemoveUpload(id)
+  if (!t.Upload?.IsDowning && !uploadNeedsReview(t)) return run()
+  askConfirm(
+    uploadNeedsReview(t)
+      ? '网盘可能已经收到这个文件。移除任务后不再提醒核对，也不会删除网盘上的文件。'
+      : '正在上传的文件会立即停止。已发送到网盘的部分可能留下不完整文件。确定移除？',
+    run,
+    { danger: true, title: '移除上传任务', okText: '移除' },
+  )
+}
+
+async function doRemoveUpload(id) {
   try {
-    await CancelUpload(id)
+    await RemoveUpload(id)
+    uploads.value = uploads.value.filter((x) => x.UploadID !== id)
     await refresh()
-    emit('toast', '已取消上传', 'warn')
   } catch (e) {
-    uploads.value = origList
     await refresh()
-    emit('toast', '取消失败: ' + String(e), 'error')
+    emit('toast', '移除失败: ' + String(e), 'error')
   }
 }
 
+// 重试普通失败任务（重新排队）；待核对任务先只读复核远端结果。
 async function resumeUploadTask(t) {
   try {
     await ResumeUpload(t.UploadID)
-    emit('toast', uploadNeedsReview(t) ? '已复核上传结果' : '已恢复上传', 'success')
+    emit('toast', uploadNeedsReview(t) ? '远端没有此文件，已重新排队上传' : '已恢复上传', 'success')
     await refresh()
   } catch (e) {
     await refresh()
@@ -570,17 +580,18 @@ function uploadNeedsReview(task) {
   return ['pending', 'unknown'].includes(task.Upload?.attempt?.state) || task.Upload?.issue?.code === 'UPLOAD_RESULT_UNKNOWN'
 }
 
+// 待核对任务：用户已确认目标目录没有该文件，清除回执后重新上传。
 function reviewAndResumeUpload(task) {
-  askConfirm('网盘可能已经接收文件。请先打开目标目录核对；仅在确认仍需上传时继续。继续可能产生重复文件，或按原冲突策略覆盖同名文件。', async () => {
+  askConfirm(`请先打开「目标目录」确认「${upName(task)}」不存在。确认后将从头上传；如果网盘上已有同名文件，可能产生重复或按冲突策略处理。`, async () => {
     try {
       await ResumeUploadReviewed(task.UploadID)
-      emit('toast', '已按核对结果恢复上传', 'success')
+      emit('toast', '已重新开始上传', 'success')
       await refresh()
     } catch (error) {
       await refresh()
       emit('toast', String(error), 'error')
     }
-  }, { title: '核对后重试上传', okText: '确认仍需上传', danger: true })
+  }, { title: '重新上传', okText: '目标目录没有此文件，重新上传', danger: true })
 }
 
 const verifyingDownloadIds = ref(new Set())
@@ -1365,7 +1376,7 @@ onBeforeUnmount(() => {
               @navigate="emit('navigate', $event)"
               @resume="resumeUploadTask"
               @review="reviewAndResumeUpload"
-              @cancel="cancelUploadTask"
+              @remove="removeUploadTask"
             />
             <div v-if="!activeUploads.length" class="workspace-empty-state">
               <UiIcon name="upload" :size="36" />
@@ -1407,7 +1418,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="downspeed"></div>
                 <div class="tactions">
-                  <button class="btn-circle danger" title="删除记录" @click="cancelUploadTask(t)"><UiIcon name="trash" :size="14" /></button>
+                  <button class="btn-circle danger" title="移除记录" @click="removeUploadTask(t)"><UiIcon name="trash" :size="14" /></button>
                 </div>
               </div>
             <div v-if="doneUploads.length > renderedDoneUploads.length" class="history-load-more">

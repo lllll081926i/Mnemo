@@ -264,6 +264,36 @@ func TestUploadFinalReceiptFailureKeepsSourceAndBlocksRetry(testContext *testing
 	}
 }
 
+func TestRemoveUploadDeletesRecordWithoutReview(testContext *testing.T) {
+	queue, source, _ := newReceiptQueue(testContext)
+	queue.handlerResolver = func(string, string) (func(context.Context, *model.UploadingUI) error, error) {
+		return func(ctx context.Context, job *model.UploadingUI) error {
+			if err := job.BeginUploadAttempt(); err != nil {
+				return err
+			}
+			job.Upload.FileID = "remote-file"
+			return io.ErrUnexpectedEOF
+		}, nil
+	}
+	id := enqueueReceiptUpload(queue, source)
+	queue.verifyFile = func(context.Context, string, string, string) (*model.File, error) {
+		return nil, errors.New("remote unavailable")
+	}
+	if err := queue.Remove(id); err != nil {
+		testContext.Fatal(err)
+	}
+	if jobs := queue.List(); len(jobs) != 0 {
+		testContext.Fatalf("移除后任务仍存在: %+v", jobs)
+	}
+	saved, err := queue.store.ListUploadTasks()
+	if err != nil || len(saved) != 0 {
+		testContext.Fatalf("移除后回执未删除: %+v %v", saved, err)
+	}
+	if err := queue.Resume(id); err == nil {
+		testContext.Fatal("已移除的任务不应恢复")
+	}
+}
+
 func TestConfirmedUploadReceiptCompletesAfterRestart(testContext *testing.T) {
 	queue, _, _ := newReceiptQueue(testContext)
 	job := model.UploadingUI{UploadID: "confirmed", Info: model.UploadInfo{Size: 14}, Upload: model.UploadState{IsDowning: true, Attempt: model.UploadAttempt{State: "confirmed"}}}

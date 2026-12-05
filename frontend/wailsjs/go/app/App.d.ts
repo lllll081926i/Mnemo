@@ -30,6 +30,8 @@ export function CancelUpdate():Promise<boolean>;
 
 export function CancelUpload(arg1:string):Promise<void>;
 
+export function RemoveUpload(arg1:string):Promise<void>;
+
 export function CheckUpdate():Promise<app.CheckUpdateResult>;
 
 export function ClearCache():Promise<void>;

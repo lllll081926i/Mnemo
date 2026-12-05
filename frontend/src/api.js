@@ -179,6 +179,7 @@ export function clearDownloads() { return App.ClearDownloads() }
 // ---------- transfer (upload) ----------
 export function listUploads() { return App.ListUploads() }
 export function cancelUpload(id) { return App.CancelUpload(id) }
+export function removeUpload(id) { return App.RemoveUpload(id) }
 export function resumeUpload(id) { return App.ResumeUpload(id) }
 export function clearUploads() { return App.ClearUploads() }
 

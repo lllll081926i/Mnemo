@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { formatSpeed } from '../api'
+import { taskErrorText } from '../task-notices'
 import UiIcon from './UiIcon.vue'
 import TaskIssue from './TaskIssue.vue'
 
@@ -11,9 +12,10 @@ const props = defineProps({
   size: { type: String, default: '' },
   needsReview: Boolean,
 })
-const emit = defineEmits(['navigate', 'resume', 'review', 'cancel'])
+const emit = defineEmits(['navigate', 'resume', 'review', 'remove'])
 
 const upload = computed(() => props.task.Upload || {})
+const inactive = computed(() => !upload.value.IsDowning && (upload.value.IsFailed || upload.value.IsStop))
 const status = computed(() => {
   const current = upload.value
   if (current.IsCompleted) return '已完成'
@@ -35,6 +37,12 @@ const progress = computed(() => {
   return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
 })
 const speed = computed(() => upload.value.DownSpeedStr || formatSpeed(upload.value.DownSpeed || 0))
+// 停止或失败的原因直接显示在任务行内；「查看通知」只负责补充处理建议。
+const reason = computed(() => {
+  if (!inactive.value || upload.value.IsCompleted) return ''
+  if (props.needsReview) return upload.value.issue?.message || '网盘可能已接收文件，请先打开目标目录确认'
+  return taskErrorText(upload.value.failedMessage, '上传文件', upload.value.issue)
+})
 
 function openTarget() {
   const { user_id, Info } = props.task
@@ -57,17 +65,24 @@ function openTarget() {
         <div class="progress-total" role="progressbar" :aria-label="`${name}：${status}`" :aria-valuenow="indeterminate ? undefined : progress">
           <div class="progress-current" :class="needsReview ? 'warning' : upload.IsFailed ? 'error' : 'active'" :style="{ '--progress': progress / 100 }"></div>
         </div>
-        <TaskIssue v-if="!upload.IsCompleted && !upload.IsDowning" :issue="upload.issue" :reason="upload.failedMessage" action="上传文件" :user-id="task.user_id" write-operation />
+        <p v-if="reason" class="text-error" :title="reason">{{ reason }}</p>
       </div>
     </div>
     <div class="downspeed">{{ speed }}</div>
     <div class="tactions">
-      <template v-if="!upload.IsDowning && (upload.IsFailed || upload.IsStop)">
-        <button v-if="needsReview" class="btn sm" title="打开上传目标目录" @click="openTarget">目标目录</button>
-        <button class="btn-circle" :title="needsReview ? '复核上传结果，不重新提交' : '重试上传'" @click="emit('resume', task)"><UiIcon name="refresh" :size="14" /></button>
-        <button v-if="needsReview" class="btn sm" @click="emit('review', task)">核对后重试</button>
+      <template v-if="needsReview">
+        <button class="btn sm" title="打开上传目标目录" @click="openTarget">目标目录</button>
+        <button class="btn sm" title="确认目标目录中没有此文件后重新上传" @click="emit('review', task)">重新上传</button>
       </template>
-      <button class="btn-circle danger" title="取消上传" @click="emit('cancel', task)"><UiIcon name="x-circle" :size="14" /></button>
+      <template v-else-if="inactive">
+        <button class="btn-circle" title="重试上传" @click="emit('resume', task)"><UiIcon name="refresh" :size="14" /></button>
+      </template>
+      <button class="btn-circle danger" :title="needsReview ? '移除任务，不再提醒核对' : '移除任务'" @click="emit('remove', task)"><UiIcon name="x-circle" :size="14" /></button>
     </div>
   </div>
 </template>
+
+<style scoped>
+.text-error { margin: 0; font-size: 12px; color: var(--text-tertiary); line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskrow:has(.text-error) { height: auto; min-height: 68px; padding-block: 10px; }
+</style>

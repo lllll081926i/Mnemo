@@ -852,6 +852,44 @@ func (q *UploadQueue) resumeUpload(id string, reviewed bool) error {
 	return q.startUpload(id)
 }
 
+// Remove cancels the job when it is still running and deletes its record and
+// submission receipt. The user explicitly discards the task, so no review
+// reminder remains.
+func (q *UploadQueue) Remove(id string) error {
+	q.recoveryMu.Lock()
+	defer q.recoveryMu.Unlock()
+	q.mu.Lock()
+	run := q.runs[id]
+	if run != nil {
+		run.cancel()
+	}
+	if _, ok := q.jobs[id]; !ok {
+		q.mu.Unlock()
+		if run != nil {
+			<-run.done
+		}
+		return nil
+	}
+	delete(q.jobs, id)
+	delete(q.lastPersist, id)
+	delete(q.generations, id)
+	delete(q.lastProgress, id)
+	delete(q.speedSamples, id)
+	q.mu.Unlock()
+	// The worker persists its final state before it exits, so the stored
+	// record is removed only after the worker has stopped.
+	if run != nil {
+		<-run.done
+	}
+	if err := q.store.DeleteUploadTasks([]string{id}); err != nil {
+		return err
+	}
+	if q.onEvent != nil {
+		q.onEvent(TaskEvent{Kind: "upload", Task: model.DownloadTask{ID: id, Status: "removed"}})
+	}
+	return nil
+}
+
 // ClearCompleted removes finished uploads.
 func (q *UploadQueue) ClearCompleted() error {
 	q.persistMu.Lock()
