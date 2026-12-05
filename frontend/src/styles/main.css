@@ -1029,6 +1029,17 @@ html.dark .account-rail.expanded .rail-list:not(.has-indicator) .rail-item.activ
 .sg-desc { font-size: 12px; font-weight: 400; color: var(--text-tertiary); line-height: 1.5; }
 .sg-text > .sg-desc:not(.log-path) { display: block; }
 .sg-hint { display: block; font-size: 12px; font-weight: 400; color: var(--text-tertiary); margin: 8px 2px 0; }
+/* 快捷键列表（设置 › 文件与浏览） */
+.sg-shortcuts { margin-top: 14px; }
+.sg-shortcuts-summary { list-style: none; cursor: pointer; min-height: 48px; }
+.sg-shortcuts-summary::-webkit-details-marker { display: none; }
+.sg-shortcuts-summary > .ui-icon, .sg-shortcuts-summary > svg { transition: transform var(--motion-fast) var(--motion-ease); color: var(--text-tertiary); }
+.sg-shortcuts[open] .sg-shortcuts-summary > .ui-icon, .sg-shortcuts[open] .sg-shortcuts-summary > svg { transform: rotate(90deg); }
+.sg-shortcut-grid { padding: 4px 18px 14px; }
+.sg-shortcut-scope { padding: 12px 0 4px; font-size: 11.5px; font-weight: 600; color: var(--text-tertiary); letter-spacing: .04em; text-transform: uppercase; }
+.sg-shortcut-item { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 32px; font-size: 13px; }
+.sg-shortcut-label { color: var(--text-secondary); }
+.sg-shortcut-keys { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11.5px; color: var(--text-primary); background: var(--bg-hover); border: 1px solid var(--border-light); border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 .sg-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; color: var(--text-secondary); font-size: 13.5px; }
 .oled-background-control { align-self: center; }
 .sg-control .input { width: min(100%, 280px); }

@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import {
   ListDownloads, ListUploads,
-  PauseDownload, ResumeDownload, CancelDownload, ClearDownloads,
+  PauseDownload, ResumeDownload, ClearDownloads,
   RemoveDownload, PrioritizeDownload, OpenFile,
   ClearUploads, DownloadURL, ResumeUpload, ResumeUploadReviewed, RemoveUpload,
   ListOfflineTasks, refreshOfflineTasks, OfflineDownload, DeleteOfflineTask,
@@ -360,7 +360,7 @@ const resumableDownloads = computed(() => activeDownloads.value.filter((task) =>
 const pausableDownloads = computed(() => activeDownloads.value.filter((task) => task.status === 'downloading' || task.status === 'queued'))
 const resumableSelected = computed(() => selectedTasks.value.filter((task) => task.status === 'paused' || task.status === 'failed'))
 const pausableSelected = computed(() => selectedTasks.value.filter((task) => task.status === 'downloading' || task.status === 'queued'))
-const cancelableSelected = computed(() => selectedTasks.value.filter((task) => task.status !== 'canceled'))
+const removableSelected = computed(() => selectedTasks.value.filter((task) => task.status !== 'completed'))
 
 // ---------- 核心操作（全部配备即时乐观响应与回滚） ----------
 
@@ -394,19 +394,13 @@ async function resumeTask(t) {
   }
 }
 
-// 取消下载
-async function cancelTask(t) {
-  const orig = t.status
-  t.status = 'canceled'
-  try {
-    await CancelDownload(t.id)
-    await refresh()
-    emit('toast', '已取消下载', 'warn')
-  } catch (e) {
-    t.status = orig
-    await refresh()
-    emit('toast', '操作失败: ' + String(e), 'error')
+// 移除下载：进行中的任务先停止再删除记录；已停止的任务直接删除。
+function cancelTask(t) {
+  if (t.status === 'downloading' || t.status === 'queued') {
+    askConfirm(`正在下载的「${t.name || '任务'}」会立即停止，已下载的部分将被删除。确定移除？`, () => removeTask(t), { danger: true, title: '移除下载任务', okText: '移除' })
+    return
   }
+  return removeTask(t)
 }
 
 // 优先下载
@@ -488,29 +482,22 @@ function batchPause() {
   return runDownloadBatch(tasks, PauseDownload, 'paused', `已暂停 ${tasks.length} 个任务`, '暂停', 'warn')
 }
 
-function batchCancel() {
-  const tasks = [...cancelableSelected.value]
-  return runDownloadBatch(tasks, CancelDownload, 'canceled', `已取消 ${tasks.length} 个任务`, '取消', 'warn')
-}
-
-function batchRemove() {
-  const tasks = [...selectedTasks.value]
-  const ids = new Set(tasks.map((t) => t.id))
-  const origList = [...downloads.value]
-  downloads.value = downloads.value.filter((t) => !ids.has(t.id))
-  selectedIds.value = new Set()
-  let failed = 0
-  Promise.all(Array.from(ids).map((id) => RemoveDownload(id).catch(() => { failed++ })))
-    .then(async () => {
-      if (failed) {
-        downloads.value = origList
-        await refresh()
-        emit('toast', `${failed} 项记录删除失败`, 'error')
-      } else {
-        await refresh()
-        emit('toast', `已删除 ${ids.size} 项记录`, 'success')
-      }
-    })
+async function batchCancel() {
+  const tasks = [...removableSelected.value]
+  if (!tasks.length) return
+  const active = tasks.some((task) => task.status === 'downloading' || task.status === 'queued')
+  const run = async () => {
+    let removed = 0
+    for (const task of tasks) {
+      try { await RemoveDownload(task.id); removed++ } catch (e) { emit('toast', '移除失败: ' + String(e), 'error') }
+    }
+    downloads.value = downloads.value.filter((x) => !tasks.some((task) => task.id === x.id))
+    selectedIds.value = new Set()
+    await refresh()
+    if (removed) emit('toast', `已移除 ${removed} 个任务`, removed === tasks.length ? 'success' : 'warn')
+  }
+  if (!active) return run()
+  askConfirm(`确定移除 ${tasks.length} 个任务？正在下载的任务会立即停止，已下载的部分将被删除。`, run, { danger: true, title: '移除下载任务', okText: '移除' })
 }
 
 // 清除所有已完成下载
@@ -736,13 +723,12 @@ const ctxItems = computed(() => {
   }
   const resumable = targets.filter((task) => task.status === 'paused' || task.status === 'failed').length
   const pausable = targets.filter((task) => task.status === 'downloading' || task.status === 'queued').length
-  const cancelable = targets.filter((task) => task.status !== 'canceled').length
+  const removable = targets.filter((task) => task.status !== 'completed').length
   if (resumable) items.push({ icon: 'play', label: resumable > 1 ? `继续 (${resumable})` : '继续', action: 'resume' })
   if (pausable) items.push({ icon: 'pause', label: pausable > 1 ? `暂停 (${pausable})` : '暂停', action: 'pause' })
   if (targets.some((x) => x.status !== 'completed'))
     items.push({ icon: 'priority', label: '优先下载', action: 'prioritize' })
-  if (cancelable) items.push({ icon: 'x-circle', label: cancelable > 1 ? `取消 (${cancelable})` : '取消', danger: true, action: 'cancel' })
-  items.push({ sep: true })
+  if (removable) items.push({ icon: 'x-circle', label: removable > 1 ? `移除 (${removable})` : '移除', danger: true, action: 'cancel' })
   if (t.localPath) items.push({ icon: 'folder', label: '打开所在目录', action: 'reveal' })
   items.push({ icon: 'link', label: '复制链接', disabled: !t.url, action: 'copy' })
   items.push({ icon: 'info', label: '任务详情', action: 'detail' })
@@ -766,8 +752,8 @@ function onCtxSelect(action) {
   }
   else if (action === 'prioritize') prioritizeTask(t)
   else if (action === 'cancel') {
-    const applicable = targets.filter((task) => task.status !== 'canceled' && task.status !== 'completed')
-    runDownloadBatch(applicable, CancelDownload, 'canceled', `已取消 ${applicable.length} 个任务`, '取消', 'warn')
+    if (selectedIds.value.has(t.id) && selectedTasks.value.length > 1) batchCancel()
+    else cancelTask(t)
   }
   else if (action === 'remove') removeTask(t)
   else if (action === 'open') openFile(t)
@@ -1275,8 +1261,7 @@ onBeforeUnmount(() => {
             <div class="toppanbtn" v-else>
               <button class="tbtn" :disabled="!resumableSelected.length" @click="batchResume"><UiIcon name="play" :size="14" />继续 ({{ resumableSelected.length }})</button>
               <button class="tbtn" :disabled="!pausableSelected.length" @click="batchPause"><UiIcon name="pause" :size="14" />暂停 ({{ pausableSelected.length }})</button>
-              <button class="tbtn danger" :disabled="!cancelableSelected.length" @click="batchCancel"><UiIcon name="x-circle" :size="14" />取消 ({{ cancelableSelected.length }})</button>
-              <button class="tbtn danger" @click="batchRemove"><UiIcon name="trash" :size="14" />删除 ({{ selectedTasks.length }})</button>
+              <button class="tbtn danger" :disabled="!removableSelected.length" @click="batchCancel"><UiIcon name="x-circle" :size="14" />移除 ({{ removableSelected.length }})</button>
               <button class="tbtn" @click="selectedIds = new Set()">清除选择</button>
             </div>
             <div class="toolbar-spacer"></div>

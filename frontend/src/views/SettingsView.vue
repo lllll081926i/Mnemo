@@ -9,6 +9,12 @@ import { DOWNLOAD_SOUNDS, createDownloadSoundPlayer } from '../download-sounds'
 import SegTabs from '../components/SegTabs.vue'
 import UiIcon from '../components/UiIcon.vue'
 import UiSelect from '../components/UiSelect.vue'
+import { shortcuts, formatShortcut } from '../shortcuts'
+
+const shortcutScopes = [
+  { id: 'global', label: '全局' },
+  { id: 'pan', label: '网盘页' },
+].map((scope) => ({ ...scope, items: shortcuts.filter((shortcut) => shortcut.scope === scope.id) }))
 import ConfirmModal from '../components/ConfirmModal.vue'
 import DiagnosticsPanel from '../components/DiagnosticsPanel.vue'
 import { cleanBackupPrefs } from '../workspace'
@@ -586,6 +592,22 @@ async function exportLogs() {
               </div>
             </div>
           </div>
+
+          <details class="sg-card sg-shortcuts">
+            <summary class="sg-row sg-shortcuts-summary">
+              <div class="sg-text"><span class="sg-label">键盘快捷键</span><span class="sg-desc">{{ shortcuts.length }} 个应用级快捷键</span></div>
+              <UiIcon name="chevron-right" :size="14" />
+            </summary>
+            <div class="sg-shortcut-grid" role="table" aria-label="键盘快捷键">
+              <template v-for="scope in shortcutScopes" :key="scope.id">
+                <div class="sg-shortcut-scope" role="row"><span role="columnheader">{{ scope.label }}</span></div>
+                <div v-for="shortcut in scope.items" :key="shortcut.id" class="sg-shortcut-item" role="row">
+                  <span class="sg-shortcut-label" role="cell">{{ shortcut.label }}</span>
+                  <kbd class="sg-shortcut-keys" role="cell">{{ formatShortcut(shortcut.keys) }}<template v-if="shortcut.alias"> / {{ formatShortcut({ ...shortcut.keys, code: shortcut.alias[0] }) }}</template></kbd>
+                </div>
+              </template>
+            </div>
+          </details>
         </section>
 
         <!-- 3. 传输 -->

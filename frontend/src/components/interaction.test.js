@@ -778,7 +778,7 @@ describe('传输页面任务提交', () => {
     const toolbar = wrapper.get('.toppanbtns')
     expect(toolbar.text()).toContain('继续 (1)')
     expect(toolbar.text()).toContain('暂停 (1)')
-    expect(toolbar.text()).toContain('取消 (2)')
+    expect(toolbar.text()).toContain('移除 (3)')
     await toolbar.findAll('button').find(button => button.text().includes('继续 (1)')).trigger('click')
     await flushPromises()
     expect(api.ResumeDownload).toHaveBeenCalledOnce()

@@ -31,6 +31,7 @@ import { getPrefs, setPref } from '../appearance'
 import { createNavigationHistory } from '../navigation'
 import { directoryCacheKey, recordAccountHealth } from '../workspace'
 import { uniqueFileSelection, transferFiles, transferProblem, sameSpace } from '../file-transfer'
+import { matchShortcut } from '../shortcuts'
 import { fileClipboard, clipboardBusy, setFileClipboard, clearFileClipboard, retainClipboardFiles, clipboardPasteSource, rememberClipboardCopy, clipboardMigrationEvent } from '../file-clipboard'
 import { recordRecentItem, recentItems, recentEnabled, removeRecentItem } from '../recent-items'
 
@@ -1932,45 +1933,52 @@ function onKey(e) {
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return
   if (!props.account || modal.value) return
   const toolbarButton = tag === 'button' && !!e.target.closest('.pan-file-toolbar')
-  const searchShortcut = (e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyF'
-  if (tag === 'button' && !(toolbarButton && (e.code === 'F5' || searchShortcut || e.code === 'Escape'))) return
+  if (tag === 'button' && !(toolbarButton && (e.code === 'F5' || e.code === 'KeyF' || e.code === 'Escape'))) return
   const fileListFocused = !!listEl.value && e.target === listEl.value
-  if (e.code === 'Escape' && (selectedCount.value || rangIsSelecting.value)) {
-    if (toolbarButton) clearToolbarSelection()
-    else clearSelection()
-    e.preventDefault()
-  }
-  else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') { selectAll(); e.preventDefault() }
-  else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC' && mode.value === 'list' && selected.value.length) { copyToFileClipboard(false); e.preventDefault() }
-  else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyX' && mode.value === 'list' && selected.value.length) { copyToFileClipboard(true); e.preventDefault() }
-  else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV' && mode.value === 'list' && fileClipboard.value) { pasteFiles(e.metaKey && e.altKey); e.preventDefault() }
-  else if (e.code === 'F5') { refreshFromToolbar(); e.preventDefault() }
-  else if (e.code === 'Backspace' && mode.value === 'list' && pathStack.value.length) { goUp(); e.preventDefault() }
-  else if (searchShortcut && caps.value.search) { enterSearch(); e.preventDefault() }
-  else if (e.ctrlKey && e.shiftKey && e.code === 'KeyN' && caps.value.createFolder) { inputText.value = ''; modal.value = 'mkdir'; e.preventDefault() }
-  else if (e.ctrlKey && e.code === 'KeyU' && caps.value.upload && mode.value === 'list') { pickUploadFiles(); e.preventDefault() }
-  else if (e.ctrlKey && e.code === 'KeyH') { goHome(); e.preventDefault() }
-  else if (e.code === 'F2' && selected.value.length === 1 && caps.value.rename) {
-    modalFile.value = selected.value[0]; inputText.value = selected.value[0].name; modal.value = 'rename'; e.preventDefault()
-  }
-  else if (e.code === 'Delete' && selected.value.length && caps.value.recycleBin && mode.value !== 'trash') {
-    run(() => trash(uid.value, did.value, selIds()), '已移入回收站'); e.preventDefault()
-  }
-  else if (e.ctrlKey && e.shiftKey && e.code === 'KeyS' && selected.value.length && caps.value.createShare) { openShareModal(); e.preventDefault() }
-  else if (e.code === 'Enter') {
-    if (fileListFocused && focusedFileIndex.value >= 0) {
-      if (focusedOptionId.value) onRowOpen(listShown.value[focusedFileIndex.value])
-      else revealRow(focusedFileIndex.value)
-      e.preventDefault()
-    } else if (selectedCount.value === 1) {
-      onRowOpen(selected.value[0])
-      e.preventDefault()
-    } else if (focusId.value) {
-      const f = listShown.value[focusedFileIndex.value]
-      if (f) { onRowOpen(f); e.preventDefault() }
+  const shortcut = matchShortcut(e, 'pan')
+  if (shortcut) {
+    switch (shortcut.id) {
+      case 'pan:clear-selection':
+        if (!selectedCount.value && !rangIsSelecting.value) return
+        if (toolbarButton) clearToolbarSelection()
+        else clearSelection()
+        break
+      case 'pan:select-all': selectAll(); break
+      case 'pan:copy': if (mode.value !== 'list' || !selected.value.length) return; copyToFileClipboard(false); break
+      case 'pan:cut': if (mode.value !== 'list' || !selected.value.length) return; copyToFileClipboard(true); break
+      case 'pan:paste': if (mode.value !== 'list' || !fileClipboard.value) return; pasteFiles(e.metaKey && e.altKey); break
+      case 'pan:refresh': refreshFromToolbar(); break
+      case 'pan:up': if (mode.value !== 'list' || !pathStack.value.length) return; goUp(); break
+      case 'pan:search': if (!caps.value.search) return; enterSearch(); break
+      case 'pan:new-folder': if (!caps.value.createFolder) return; inputText.value = ''; modal.value = 'mkdir'; break
+      case 'pan:upload': if (!caps.value.upload || mode.value !== 'list') return; pickUploadFiles(); break
+      case 'pan:home': goHome(); break
+      case 'pan:rename':
+        if (selected.value.length !== 1 || !caps.value.rename) return
+        modalFile.value = selected.value[0]; inputText.value = selected.value[0].name; modal.value = 'rename'
+        break
+      case 'pan:delete':
+        if (!selected.value.length || !caps.value.recycleBin || mode.value === 'trash') return
+        run(() => trash(uid.value, did.value, selIds()), '已移入回收站')
+        break
+      case 'pan:share': if (!selected.value.length || !caps.value.createShare) return; openShareModal(); break
+      case 'pan:open':
+        if (fileListFocused && focusedFileIndex.value >= 0) {
+          if (focusedOptionId.value) onRowOpen(listShown.value[focusedFileIndex.value])
+          else revealRow(focusedFileIndex.value)
+        } else if (selectedCount.value === 1) {
+          onRowOpen(selected.value[0])
+        } else if (focusId.value) {
+          const f = listShown.value[focusedFileIndex.value]
+          if (f) onRowOpen(f)
+        } else return
+        break
+      default: return
     }
+    e.preventDefault()
+    return
   }
-  else if (fileListFocused && !e.altKey && !e.ctrlKey && !e.metaKey && ['Home', 'End', 'PageUp', 'PageDown'].includes(e.code)) {
+  if (fileListFocused && !e.altKey && !e.ctrlKey && !e.metaKey && ['Home', 'End', 'PageUp', 'PageDown'].includes(e.code)) {
     const last = listShown.value.length - 1
     if (last < 0) return
     const grid = viewMode.value === 'grid'

@@ -19,6 +19,7 @@ import { debug, error, errorText, info, installGlobalErrorLogging } from './logg
 import { WindowMinimise, WindowToggleMaximise, WindowIsMaximised, Quit } from '../wailsjs/runtime/runtime'
 import { createNavigationHistory, installMouseNavigation } from './navigation'
 import { filterDriveIcons } from './drive-icons'
+import { matchShortcut } from './shortcuts'
 
 const tab = ref('pan')
 const dualPane = ref(false)
@@ -419,24 +420,28 @@ function applyTheme(theme) {
 }
 
 function onKey(e) {
-  if (tab.value === 'pan' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && e.code === 'Backslash' && !document.querySelector('[role="dialog"]')) {
-    e.preventDefault()
-    dualPane.value = !dualPane.value
-    return
+  if (e.defaultPrevented || e.repeat) return
+  const shortcut = matchShortcut(e)
+  if (!shortcut) return
+  const dialogOpen = !!document.querySelector('[role="dialog"]')
+  switch (shortcut.id) {
+    case 'global:dual-pane':
+      if (tab.value !== 'pan' || dialogOpen) return
+      dualPane.value = !dualPane.value
+      break
+    case 'global:search':
+      e.preventDefault()
+      showSearch.value = true
+      return
+    case 'global:quick-open':
+      e.preventDefault()
+      showQuickOpen.value = !showQuickOpen.value
+      return
+    default:
+      if (shortcut.scope === 'global' && shortcut.id.startsWith('switch:')) { switchTab(shortcut.id.slice(7)); e.preventDefault() }
+      return
   }
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'KeyF') {
-    e.preventDefault()
-    showSearch.value = true
-    return
-  }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (['p', 'k'].includes(e.key?.toLowerCase()) || ['KeyP', 'KeyK'].includes(e.code))) {
-    e.preventDefault()
-    showQuickOpen.value = !showQuickOpen.value
-    return
-  }
-  if (!e.altKey) return
-  const map = { Digit1: 'pan', Digit2: 'transfer', Digit3: 'sync', Digit4: 'share', Digit5: 'settings' }
-  if (map[e.code]) { switchTab(map[e.code]); e.preventDefault() }
+  e.preventDefault()
 }
 
 function preventNativeContextMenu(e) {
