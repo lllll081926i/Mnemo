@@ -1388,8 +1388,13 @@ func (a *App) SaveSettings(s store.Settings) error {
 		}
 	}
 	// apply concurrency limit at runtime
-	if s.MaxConcurrentDownloads > 0 && dl != nil {
-		dl.SetConcurrency(s.MaxConcurrentDownloads)
+	if s.MaxConcurrentDownloads > 0 {
+		if dl != nil {
+			dl.SetConcurrency(s.MaxConcurrentDownloads)
+		}
+		if uploads := a.uploadQueue(); uploads != nil {
+			uploads.SetConcurrency(s.MaxConcurrentDownloads)
+		}
 	}
 	if dl != nil {
 		dl.SetDownloadSpeed(s.MaxDownloadSpeed)

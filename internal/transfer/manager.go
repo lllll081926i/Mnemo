@@ -713,8 +713,12 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 
 	m.mu.Lock()
 	removed := m.removed[t.ID]
-	if errors.Is(err, dlengine.ErrHashMismatch) {
+	hashMismatch := errors.Is(err, dlengine.ErrHashMismatch)
+	if hashMismatch {
 		t.Verification = "failed"
+		// The part file holds a complete but wrong payload. Dropping it with
+		// the checkpoint keeps the row honest: a retry must start from zero.
+		t.Downloaded, t.Progress = 0, 0
 	} else if err == nil && opts.ExpectedHash != "" {
 		t.Verification = "hash:" + strings.ToLower(opts.HashAlgorithm)
 	}
@@ -750,6 +754,9 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 	status, failure := t.Status, t.Error
 	downloaded, total := t.Downloaded, t.Size
 	m.mu.Unlock()
+	if hashMismatch && !removed {
+		removeDownloadTemp(t)
+	}
 	m.update(t)
 	if status == "failed" {
 		logging.Warn("download worker failed", "task_id", t.ID, "stage", "transferring", "error", failure, "downloaded", downloaded, "total", total, "configured_connections", opts.Concurrency, "duration", logging.Duration(started))

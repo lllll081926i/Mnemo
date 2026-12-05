@@ -21,6 +21,9 @@ func TestEveryUploadDriverMarksAttemptAfterPreflight(t *testing.T) {
 			if err := driver.UploadOneFile(t.Context(), drive.Context{}, ui); err == nil {
 				t.Fatal("缺少凭据或本地文件不能成功")
 			}
+			if ui.Upload.Attempt.Sending {
+				t.Fatal("本地文件不可读时不得标记为已发送")
+			}
 		})
 	}
 }

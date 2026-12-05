@@ -524,6 +524,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		return nil
 	}
 	params := res.Resumable.Params
+	ui.MarkUploadSending()
 	if err := ossPut(ctx, c, ui.Info.LocalFilePath, params, ui); err != nil {
 		cleanupErr := cleanupPikPakUpload(cl, fileID)
 		markPikPakUploadFailed(ui, err)

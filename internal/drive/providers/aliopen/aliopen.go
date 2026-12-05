@@ -2108,6 +2108,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 	ui.ReportUploadProgress(uploadedSize, size)
 
 	lastURLRefresh := time.Now()
+	ui.MarkUploadSending()
 	for i := range parts {
 		part := &parts[i]
 		if uploadedSet[part.PartNumber] {

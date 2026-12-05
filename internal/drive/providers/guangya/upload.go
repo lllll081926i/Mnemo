@@ -235,6 +235,7 @@ func firstNonEmptyStr(vals ...string) string {
 
 // directPut is the legacy uploadUrl single-PUT fallback.
 func directPut(ctx context.Context, ui *model.UploadingUI, f *os.File, uploadURL string, cl *client, taskID string) error {
+	ui.MarkUploadSending()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, f)
 	if err != nil {
 		return err
@@ -267,6 +268,7 @@ func directPut(ctx context.Context, ui *model.UploadingUI, f *os.File, uploadURL
 
 // ossMultipart uploads via S3 multipart (queueSize=2, partSize≥5MiB).
 func ossMultipart(ctx context.Context, ui *model.UploadingUI, f *os.File, endpoint, bucket, key, ak, sk, token string, cl *client, taskID string) error {
+	ui.MarkUploadSending()
 	uploadHTTP := netx.NewClientWithSystemProxy(60 * time.Second).HTTP
 	uploadHTTP.Timeout = 0
 	cli := s3.New(s3.Options{

@@ -49,7 +49,10 @@ type UploadState struct {
 }
 
 type UploadAttempt struct {
-	State     string `json:"state"`
+	State string `json:"state"`
+	// Sending is set by the driver right before the first file-content
+	// request. A failure before this point cannot have reached the drive.
+	Sending   bool   `json:"sending,omitempty"`
 	StartedAt int64  `json:"startedAt"`
 	Size      int64  `json:"size"`
 	ModTime   int64  `json:"modTime"`
@@ -82,6 +85,15 @@ func (u *UploadingUI) BeginUploadAttempt() error {
 		return u.beginAttempt()
 	}
 	return nil
+}
+
+// MarkUploadSending records that the driver is about to send file content.
+// Drivers call it after the remote session exists and before the first
+// content request, so a later failure is treated as a possible remote write.
+func (u *UploadingUI) MarkUploadSending() {
+	if u != nil {
+		u.Upload.Attempt.Sending = true
+	}
 }
 
 // ConfigureUploadRuntime installs queue-owned callbacks on a worker-local

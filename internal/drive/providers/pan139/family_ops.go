@@ -129,6 +129,7 @@ func (d *Driver) familyUpload(ctx context.Context, account drive.Context, upload
 		partSize = pan139LargePartSize
 	}
 	client := netx.NewClient(90 * time.Second)
+	upload.MarkUploadSending()
 	for start := int64(0); start < size; start += partSize {
 		if err := ctx.Err(); err != nil {
 			return err

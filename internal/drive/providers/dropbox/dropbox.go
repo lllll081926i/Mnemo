@@ -635,6 +635,10 @@ func (c *client) UploadSession(ctx context.Context, dc drive.Context, f *os.File
 					}
 					return err
 				}
+				if ui != nil {
+					ui.Upload.FileID = sessID
+					ui.MarkUploadSending()
+				}
 				if err := drive.SaveUploadSessionState(key, sessID, []int{int(pos + int64(n))}); err != nil {
 					return fmt.Errorf("Dropbox 保存上传会话失败: %w", err)
 				}

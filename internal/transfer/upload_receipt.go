@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mnemo-go/internal/drive/driveutil"
+	"mnemo-go/internal/logging"
 	"mnemo-go/internal/model"
 	"mnemo-go/internal/netx"
 )
@@ -81,6 +82,19 @@ func (q *UploadQueue) finishUploadAttempt(id string, generation uint64, worker *
 	attempt.Name = worker.Info.Name
 	if uploadErr == nil {
 		attempt.State = "confirmed"
+	} else if !worker.Upload.Attempt.Sending {
+		// The driver never started writing file content, so the drive cannot
+		// hold a partial or complete copy. A create-session failure must not
+		// turn into a review request.
+		attempt = model.UploadAttempt{}
+		snapshot := *job
+		snapshot.Upload.Attempt = attempt
+		if err := q.store.SaveUploadTask(&snapshot); err != nil {
+			logging.Warn("upload receipt clear failed", "job_id", id, "error", err)
+		}
+		job.Upload.Attempt = attempt
+		worker.Upload.Attempt = attempt
+		return nil
 	}
 	snapshot := *job
 	snapshot.Upload.Attempt = attempt

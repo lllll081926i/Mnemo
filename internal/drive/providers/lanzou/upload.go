@@ -139,6 +139,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 	if err := ui.BeginUploadAttempt(); err != nil {
 		return err
 	}
+	ui.MarkUploadSending()
 	j, err := uploadLanzouRaw(ctx, cookie, baseURL, contentType, body, contentLength)
 	if err != nil {
 		return err

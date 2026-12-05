@@ -404,6 +404,7 @@ func (*Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.Upl
 		}
 	}
 	ui.ReportUploadStage("uploading")
+	ui.MarkUploadSending()
 	if err := cl.sendChunks(ctx, s, f, ui, info.Size(), offset); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

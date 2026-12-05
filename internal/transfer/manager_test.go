@@ -268,6 +268,48 @@ func TestPauseCancelsDownloadURLResolution(t *testing.T) {
 	}
 }
 
+func TestHashMismatchClearsPartFileAndProgress(t *testing.T) {
+	body := []byte("payload that will not match")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "file", time.Time{}, bytes.NewReader(body))
+	}))
+	defer server.Close()
+	d := &blockingURLDriver{entered: make(chan context.Context, 1), release: make(chan struct{}), downloadURL: server.URL}
+	downloadTestDriver = d
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	settings := store.DefaultSettings()
+	settings.VerifyDownloadHash = true
+	if err := st.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(st, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Shutdown()
+	wrong := strings.Repeat("0", 64)
+	task := &model.DownloadTask{ID: "hash-mismatch", UserID: "webdav:test", DriveID: "webdav:test", FileID: "file", Name: "file", Status: "queued", ContentHash: wrong, ContentHashName: "sha256"}
+	if err := m.addDownloadTask(task, task.Name); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	task.Status = "queued"
+	m.mu.Unlock()
+	m.runDownload(task)
+	m.mu.Lock()
+	status, verification, downloaded, progress := task.Status, task.Verification, task.Downloaded, task.Progress
+	m.mu.Unlock()
+	if status != "failed" || verification != "failed" || downloaded != 0 || progress != 0 {
+		t.Fatalf("哈希失败后状态未重置: status=%s verification=%s downloaded=%d progress=%d", status, verification, downloaded, progress)
+	}
+	for _, suffix := range []string{"", ".part", ".state.json"} {
+		if _, err := os.Stat(task.LocalPath + suffix); !os.IsNotExist(err) {
+			t.Fatalf("哈希失败后残留文件 %q: %v", task.LocalPath+suffix, err)
+		}
+	}
+}
+
 func TestManagerConcurrency(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := store.Open(dir)

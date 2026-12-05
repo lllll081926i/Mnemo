@@ -104,6 +104,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, account drive.Context, ui *m
 		if receipt.File.Phase == "PHASE_TYPE_COMPLETE" {
 			ui.Info.IsMiaoChuan = true
 		} else if receipt.UploadType == "UPLOAD_TYPE_RESUMABLE" {
+			ui.MarkUploadSending()
 			if err := uploadS3(ctx, f, before.Size(), receipt.Resumable.Params, ui); err != nil {
 				return err
 			}

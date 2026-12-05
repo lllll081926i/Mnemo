@@ -547,6 +547,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		}
 		ui.Upload.UploadID = data.UploadID
 		ui.Upload.FileID = data.FileID
+		ui.MarkUploadSending()
 
 		uploadErr := d.uploadPan123Parts(ctx, c, ui, data, sessionKey, savedParts, f, size)
 		if errors.Is(uploadErr, errPan123UploadStopped) {

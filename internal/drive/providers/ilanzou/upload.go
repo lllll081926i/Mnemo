@@ -337,6 +337,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 	defer f.Close()
 
 	if size <= uploadPartSize {
+		ui.MarkUploadSending()
 		buff := make([]byte, size)
 		if _, err := io.ReadFull(f, buff); err != nil {
 			return err
@@ -401,6 +402,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 			}
 		}
 		partNum := int((size + uploadPartSize - 1) / uploadPartSize)
+		ui.MarkUploadSending()
 		for i := 1; i <= partNum; i++ {
 			start := int64(i-1) * uploadPartSize
 			cur := int64(uploadPartSize)

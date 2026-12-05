@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,6 +50,7 @@ func TestUploadReceiptPersistedBeforeProviderAndReconciledWithoutResubmit(testCo
 			if err != nil || len(saved) != 1 || saved[0].Upload.Attempt.State != "pending" {
 				testContext.Errorf("发送前缺少持久提交记录: %+v, %v", saved, err)
 			}
+			job.MarkUploadSending()
 			writes.Add(1)
 			job.Upload.FileID = "remote-file"
 			return io.ErrUnexpectedEOF
@@ -80,6 +82,77 @@ func TestUploadReceiptPersistedBeforeProviderAndReconciledWithoutResubmit(testCo
 	}
 }
 
+func TestSetConcurrencyWakesWaitingUploads(testContext *testing.T) {
+	queue, source, _ := newReceiptQueue(testContext)
+	queue.SetConcurrency(1)
+	var running, peak atomic.Int32
+	release := make(chan struct{})
+	queue.handlerResolver = func(string, string) (func(context.Context, *model.UploadingUI) error, error) {
+		return func(context.Context, *model.UploadingUI) error {
+			current := running.Add(1)
+			for {
+				old := peak.Load()
+				if current <= old || peak.CompareAndSwap(old, current) {
+					break
+				}
+			}
+			<-release
+			running.Add(-1)
+			return nil
+		}, nil
+	}
+	for i := 0; i < 3; i++ {
+		queue.enqueue("account", "drive", "parent", "rename", source, fmt.Sprintf("源文件-%d.txt", i), 14)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for running.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	queue.SetConcurrency(3)
+	deadline = time.Now().Add(2 * time.Second)
+	for running.Load() != 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+	queue.workers.Wait()
+	if peak.Load() != 3 {
+		testContext.Fatalf("提高并发后等待的任务未启动: peak=%d", peak.Load())
+	}
+}
+
+func TestFailureBeforeSendingDoesNotRequireReview(testContext *testing.T) {
+	queue, source, _ := newReceiptQueue(testContext)
+	var writes atomic.Int32
+	queue.handlerResolver = func(string, string) (func(context.Context, *model.UploadingUI) error, error) {
+		return func(ctx context.Context, job *model.UploadingUI) error {
+			if err := job.BeginUploadAttempt(); err != nil {
+				return err
+			}
+			// Simulates a create-session failure: the attempt began but no
+			// content request was issued.
+			writes.Add(1)
+			if writes.Load() == 1 {
+				return errors.New("HTTP 429")
+			}
+			job.MarkUploadSending()
+			job.Upload.FileID = "remote-file"
+			return nil
+		}, nil
+	}
+	id := enqueueReceiptUpload(queue, source)
+	job := queue.List()[0]
+	if !job.Upload.IsFailed || job.Upload.Attempt.State != "" || job.Upload.Issue == nil || job.Upload.Issue.Code == "UPLOAD_RESULT_UNKNOWN" {
+		testContext.Fatalf("发送前失败被误标为待核对: %+v", job)
+	}
+	if err := queue.Resume(id); err != nil {
+		testContext.Fatalf("发送前失败应可直接重试: %v", err)
+	}
+	queue.workers.Wait()
+	if writes.Load() != 2 || !queue.List()[0].Upload.IsCompleted {
+		testContext.Fatalf("直接重试未恢复上传: writes=%d %+v", writes.Load(), queue.List())
+	}
+}
+
 func TestUnknownUploadRequiresExplicitReview(testContext *testing.T) {
 	queue, source, _ := newReceiptQueue(testContext)
 	var writes atomic.Int32
@@ -88,6 +161,7 @@ func TestUnknownUploadRequiresExplicitReview(testContext *testing.T) {
 			if err := job.BeginUploadAttempt(); err != nil {
 				return err
 			}
+			job.MarkUploadSending()
 			if writes.Add(1) == 1 {
 				return io.ErrUnexpectedEOF
 			}
@@ -117,6 +191,7 @@ func TestUploadReconciliationRejectsWeakOrMismatchedEvidence(testContext *testin
 						return err
 					}
 					job.Upload.FileID = "remote"
+					job.MarkUploadSending()
 					return io.ErrUnexpectedEOF
 				}, nil
 			}

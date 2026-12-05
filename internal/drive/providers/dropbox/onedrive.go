@@ -318,6 +318,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		return err
 	}
 	if size <= uploadSingleLimit {
+		ui.MarkUploadSending()
 		fileID, err := cl.UploadSmall(ctx, target, f, size, policy)
 		if err != nil {
 			if driveutil.ResolveConflictPolicy(ui.Info.ConflictPolicy) == driveutil.ConflictSkip && strings.Contains(strings.ToLower(err.Error()), "path/conflict/") {

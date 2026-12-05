@@ -403,6 +403,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		return err
 	}
 	ui.Upload.FileID = target
+	ui.MarkUploadSending()
 	if err := client.Put(ctx, target, pr, size, conditions); err != nil {
 		return err
 	}

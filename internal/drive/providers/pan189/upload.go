@@ -389,6 +389,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 
 	uploaded := pan189UploadedBytes(size, slice, uploadedSet)
 	setUploadState(ui, uploaded, size)
+	ui.MarkUploadSending()
 
 	for i := 1; i <= count; i++ {
 		partInfo := partInfos[i-1]

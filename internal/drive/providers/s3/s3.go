@@ -991,6 +991,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		return err
 	}
 	ui.Upload.FileID = cc.idOf(key)
+	ui.MarkUploadSending()
 	if size < s3MultipartThreshold {
 		pr := driveutil.NewProgressOnlyReader(f, size, func(read int64) {
 			updateUploadProgress(ui, read)

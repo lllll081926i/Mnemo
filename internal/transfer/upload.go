@@ -19,26 +19,28 @@ import (
 
 // UploadQueue manages upload jobs for queue-mode providers.
 type UploadQueue struct {
-	store           *store.Store
-	mu              sync.Mutex
-	dirMu           sync.Mutex
-	jobs            map[string]*model.UploadingUI
-	dirIDs          map[string]string
-	lastPersist     map[string]progressPersistState
-	lastProgress    map[string]time.Time
-	onEvent         OnTaskEvent
-	ctx             context.Context // root context, canceled on Close
-	cancel          context.CancelFunc
-	sem             chan struct{} // global concurrency slot
-	runs            map[string]*uploadRun
-	generations     map[string]uint64
-	handlerResolver func(userID, driveID string) (func(context.Context, *model.UploadingUI) error, error)
-	persistMu       sync.Mutex
-	recoveryMu      sync.Mutex
-	verifyFile      func(context.Context, string, string, string) (*model.File, error)
-	workers         sync.WaitGroup
-	closeOnce       sync.Once
-	speedSamples    map[string]uploadSpeedSample
+	store              *store.Store
+	mu                 sync.Mutex
+	dirMu              sync.Mutex
+	jobs               map[string]*model.UploadingUI
+	dirIDs             map[string]string
+	lastPersist        map[string]progressPersistState
+	lastProgress       map[string]time.Time
+	onEvent            OnTaskEvent
+	ctx                context.Context // root context, canceled on Close
+	cancel             context.CancelFunc
+	maxConcurrent      int
+	activeConcurrent   int
+	concurrencyChanged chan struct{} // closed and replaced when the limit or active count changes
+	runs               map[string]*uploadRun
+	generations        map[string]uint64
+	handlerResolver    func(userID, driveID string) (func(context.Context, *model.UploadingUI) error, error)
+	persistMu          sync.Mutex
+	recoveryMu         sync.Mutex
+	verifyFile         func(context.Context, string, string, string) (*model.File, error)
+	workers            sync.WaitGroup
+	closeOnce          sync.Once
+	speedSamples       map[string]uploadSpeedSample
 }
 
 type uploadSpeedSample struct {
@@ -69,20 +71,21 @@ func NewUploadQueue(st *store.Store, onEvent OnTaskEvent) *UploadQueue {
 	}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	q := &UploadQueue{
-		store:           st,
-		jobs:            map[string]*model.UploadingUI{},
-		dirIDs:          map[string]string{},
-		lastPersist:     map[string]progressPersistState{},
-		lastProgress:    map[string]time.Time{},
-		onEvent:         onEvent,
-		ctx:             rootCtx,
-		cancel:          rootCancel,
-		sem:             make(chan struct{}, maxConc),
-		runs:            map[string]*uploadRun{},
-		generations:     map[string]uint64{},
-		speedSamples:    map[string]uploadSpeedSample{},
-		handlerResolver: drive.QueueUploadHandler,
-		verifyFile:      drive.GetFileFreshContext,
+		store:              st,
+		jobs:               map[string]*model.UploadingUI{},
+		dirIDs:             map[string]string{},
+		lastPersist:        map[string]progressPersistState{},
+		lastProgress:       map[string]time.Time{},
+		onEvent:            onEvent,
+		ctx:                rootCtx,
+		cancel:             rootCancel,
+		maxConcurrent:      maxConc,
+		concurrencyChanged: make(chan struct{}),
+		runs:               map[string]*uploadRun{},
+		generations:        map[string]uint64{},
+		speedSamples:       map[string]uploadSpeedSample{},
+		handlerResolver:    drive.QueueUploadHandler,
+		verifyFile:         drive.GetFileFreshContext,
 	}
 	if !keepTasks {
 		if err := st.ClearFinishedUploadTasks(); err != nil {
@@ -269,6 +272,54 @@ func (q *UploadQueue) shouldPersistLocked(job model.UploadingUI) bool {
 		return true
 	}
 	return false
+}
+
+// SetConcurrency changes the upload slot limit at runtime. Workers waiting
+// for a slot are woken so a raised limit takes effect immediately.
+func (q *UploadQueue) SetConcurrency(n int) {
+	if n <= 0 {
+		return
+	}
+	q.mu.Lock()
+	q.maxConcurrent = n
+	q.notifyConcurrencyLocked()
+	q.mu.Unlock()
+}
+
+func (q *UploadQueue) notifyConcurrencyLocked() {
+	close(q.concurrencyChanged)
+	q.concurrencyChanged = make(chan struct{})
+}
+
+func (q *UploadQueue) acquireSlot(ctx context.Context) error {
+	for {
+		q.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			q.mu.Unlock()
+			return err
+		}
+		if q.activeConcurrent < q.maxConcurrent {
+			q.activeConcurrent++
+			q.mu.Unlock()
+			return nil
+		}
+		changed := q.concurrencyChanged
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func (q *UploadQueue) releaseSlot() {
+	q.mu.Lock()
+	if q.activeConcurrent > 0 {
+		q.activeConcurrent--
+	}
+	q.notifyConcurrencyLocked()
+	q.mu.Unlock()
 }
 
 func uploadStatus(u model.UploadState) string {
@@ -588,13 +639,11 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 	started := time.Now()
 	logging.Info("upload worker started", "job_id", id, "name", initial.Info.Name, "size", initial.Info.Size)
 	// wait for a slot
-	select {
-	case q.sem <- struct{}{}:
-		defer func() { <-q.sem }()
-	case <-ctx.Done():
+	if err := q.acquireSlot(ctx); err != nil {
 		logging.Debug("upload worker canceled before start", "job_id", id)
 		return
 	}
+	defer q.releaseSlot()
 
 	// The provider receives a worker-local copy. Only immutable progress samples
 	// and the final result are merged back into the queue-owned task.
@@ -716,6 +765,8 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 			j.Upload.FileID = worker.Upload.FileID
 			j.Upload.UploadID = worker.Upload.UploadID
 			j.Upload.IsDowning = false
+			j.Upload.DownSpeed = 0
+			j.Upload.DownSpeedStr = ""
 			if wasStopped || errors.Is(ctx.Err(), context.Canceled) {
 				j.Upload.IsStop = true
 				j.Upload.DownState = "stopped"
@@ -770,7 +821,8 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 	logging.Info("upload worker finished", "job_id", id, "status", "completed", "duration", logging.Duration(started))
 }
 
-// Cancel stops a job by canceling its provider request and marking it stopped.
+// Cancel stops a job by canceling its provider request and marking stopped.
+// The issue text depends on whether the provider may already hold data.
 func (q *UploadQueue) Cancel(id string) {
 	q.mu.Lock()
 	if run, ok := q.runs[id]; ok {
@@ -781,7 +833,11 @@ func (q *UploadQueue) Cancel(id string) {
 		j.Upload.IsStop = true
 		j.Upload.IsDowning = false
 		j.Upload.DownState = "stopped"
-		j.Upload.Issue = &model.OperationIssue{Code: "USER_CANCELED", Message: "上传由用户停止，恢复前请核对目标目录", Action: "check_target"}
+		if j.Upload.Attempt.State != "" {
+			j.Upload.Issue = &model.OperationIssue{Code: "USER_CANCELED", Message: "上传已停止，网盘可能保留了不完整文件，恢复前请核对目标目录", Action: "check_target"}
+		} else {
+			j.Upload.Issue = nil
+		}
 		j.Upload.DownSpeed = 0
 		j.Upload.DownSpeedStr = ""
 		snapshot := *j

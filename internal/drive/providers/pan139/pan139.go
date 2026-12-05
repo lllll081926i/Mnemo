@@ -1839,6 +1839,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 	}
 
 	hc := netx.NewClient(10 * time.Minute)
+	ui.MarkUploadSending()
 	for _, part := range parts {
 		if err := ctx.Err(); err != nil {
 			return err

@@ -595,6 +595,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		return err
 	}
 	if info.Size() <= smallUploadLimit {
+		ui.MarkUploadSending()
 		target := graphUploadTarget(graphHost+smallUploadPath(parentID, name), behavior)
 		fileID, putErr := cl.rawPut(ctx, target, f)
 		if putErr != nil {

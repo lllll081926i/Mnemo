@@ -134,6 +134,7 @@ func (c *client) sessionUpload(ctx context.Context, dc drive.Context, f *os.File
 	buf := make([]byte, sessionChunkSize)
 	retries := make(map[int64]int)
 	recoveryCount := 0
+	ui.MarkUploadSending()
 	for pos < size {
 		if err := ctx.Err(); err != nil {
 			return err
