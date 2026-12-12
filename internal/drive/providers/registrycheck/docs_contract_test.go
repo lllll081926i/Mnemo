@@ -91,6 +91,11 @@ func TestMaintainedDocsPathReferencesExist(t *testing.T) {
 			if strings.Contains(reference, "<") || strings.Contains(reference, ">") {
 				continue
 			}
+			// 构建产物目录由 .gitignore 忽略，干净 CI 检出环境不存在。
+			if strings.HasPrefix(reference, "build/bin/") || reference == "build/bin" ||
+				strings.HasPrefix(reference, "frontend/dist/") || reference == "frontend/dist" {
+				continue
+			}
 			candidates := []string{
 				filepath.Join(repoRoot, reference),
 				filepath.Join(filepath.Dir(full), reference),
