@@ -474,14 +474,34 @@ func (c *client) pollCopy(ctx context.Context, monitorURL string) (string, error
 	return "running", nil
 }
 
+func normalizeOneDriveShareExpiration(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "0" || value == "-1" {
+		return "", nil
+	}
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t.UTC().Format(time.RFC3339), nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return t.UTC().Format(time.RFC3339), nil
+		}
+	}
+	return "", errors.New("onedrive: 分享有效期格式无效")
+}
+
 // CreateLink creates an anonymous view link (optionally with password/expiration).
 func (c *client) CreateLink(ctx context.Context, fileID, expiration, password string) (*model.ShareItem, error) {
+	normalizedExp, expErr := normalizeOneDriveShareExpiration(expiration)
+	if expErr != nil {
+		return nil, expErr
+	}
 	body := map[string]any{"type": "view", "scope": "anonymous"}
 	if password != "" {
 		body["password"] = password
 	}
-	if expiration != "" {
-		body["expirationDateTime"] = expiration
+	if normalizedExp != "" {
+		body["expirationDateTime"] = normalizedExp
 	}
 	var perm struct {
 		ID                 string `json:"id"`

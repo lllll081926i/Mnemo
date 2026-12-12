@@ -196,6 +196,8 @@ func NewCapabilities(provider string, overrides map[string]bool, extra func(*Cap
 			caps.QuickTransfer = v
 		case "favorite":
 			caps.Favorite = v
+		case "localDeletionHistory":
+			caps.LocalDeletionHistory = v
 		case "encryption":
 			caps.Encryption = v
 		case "playbackHistory":

@@ -53,15 +53,43 @@ func DefaultSettings() Settings {
 	}
 }
 
+func cloneSettings(st Settings) Settings {
+	if st.CloseToTray != nil {
+		v := *st.CloseToTray
+		st.CloseToTray = &v
+	}
+	return st
+}
+
 // GetSettings loads settings, falling back to defaults.
 func (s *Store) GetSettings() (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	p := s.path(settingsFile)
+	info, statErr := os.Stat(p)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			def := DefaultSettings()
+			s.settingsCache = cloneSettings(def)
+			s.settingsCached = true
+			s.settingsMod = time.Time{}
+			s.settingsSize = 0
+			return def, nil
+		}
+		return DefaultSettings(), statErr
+	}
+	if s.settingsCached && info.ModTime().Equal(s.settingsMod) && info.Size() == s.settingsSize {
+		return cloneSettings(s.settingsCache), nil
+	}
 	st := DefaultSettings()
 	err := s.readJSON(settingsFile, &st)
 	if err != nil && !os.IsNotExist(err) {
 		return st, err
 	}
+	s.settingsCache = cloneSettings(st)
+	s.settingsCached = true
+	s.settingsMod = info.ModTime()
+	s.settingsSize = info.Size()
 	return st, nil
 }
 
@@ -71,7 +99,21 @@ func (s *Store) SetSettings(st Settings) error {
 		st.MaxDownloadConnections = DefaultSettings().MaxDownloadConnections
 	}
 	st.MaxDownloadConnections = min(st.MaxDownloadConnections, 16)
-	return s.writeJSON(settingsFile, st)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writeJSONUnlocked(settingsFile, st); err != nil {
+		s.settingsCached = false
+		return err
+	}
+	if info, err := os.Stat(s.path(settingsFile)); err == nil {
+		s.settingsCache = cloneSettings(st)
+		s.settingsCached = true
+		s.settingsMod = info.ModTime()
+		s.settingsSize = info.Size()
+	} else {
+		s.settingsCached = false
+	}
+	return nil
 }
 
 // LocalTag is a user-defined colored label attached to a file path locally.

@@ -145,12 +145,26 @@ export class SupRenderer {
     this.sets = []
     this.composed = new Map()
     this.active = -2
+    this.lastBoxKey = ''
+  }
+
+  _disposeCanvas(canvas) {
+    if (canvas) {
+      canvas.width = 0
+      canvas.height = 0
+    }
+  }
+
+  _clearComposed() {
+    for (const canvas of this.composed.values()) this._disposeCanvas(canvas)
+    this.composed.clear()
   }
 
   load(sets) {
     this.sets = Array.isArray(sets) ? sets : []
-    this.composed.clear()
+    this._clearComposed()
     this.active = -2
+    this.lastBoxKey = ''
     this.clear()
   }
 
@@ -164,7 +178,11 @@ export class SupRenderer {
 
   composeSet(index) {
     const cached = this.composed.get(index)
-    if (cached) return cached
+    if (cached) {
+      this.composed.delete(index)
+      this.composed.set(index, cached)
+      return cached
+    }
     const set = this.sets[index]
     const comp = document.createElement('canvas')
     comp.width = set.w || 1920
@@ -175,21 +193,42 @@ export class SupRenderer {
         cctx.drawImage(decodeObject(c.obj, set.palette), c.x, c.y)
       } catch { /* 单个对象损坏不影响其余 */ }
     }
-    if (this.composed.size > 40) this.composed.clear()
+    while (this.composed.size >= 6) {
+      const oldestKey = this.composed.keys().next().value
+      this._disposeCanvas(this.composed.get(oldestKey))
+      this.composed.delete(oldestKey)
+    }
     this.composed.set(index, comp)
     return comp
   }
 
   // box：{x, y, w, h}，canvas 像素坐标，锁定 16:9；无 box 或该时刻无字幕则清空
   renderAt(time, box) {
+    let lo = 0
+    let hi = this.sets.length - 1
     let index = -1
-    for (let i = 0; i < this.sets.length; i++) {
-      if (this.sets[i].pts <= time) index = i
-      else break
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.sets[mid].pts <= time) {
+        index = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
     }
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
-    if (index < 0 || !box || !this.sets[index].comps.length) { this.active = -2; return }
+    if (index < 0 || !box || !this.sets[index].comps.length) {
+      if (this.active !== -2) {
+        this.active = -2
+        this.lastBoxKey = ''
+        this.clear()
+      }
+      return
+    }
+    const boxKey = `${box.x}|${box.y}|${box.w}|${box.h}`
+    if (index === this.active && boxKey === this.lastBoxKey) return
     this.active = index
+    this.lastBoxKey = boxKey
+    this.clear()
     this.ctx.drawImage(this.composeSet(index), box.x, box.y, box.w, box.h)
   }
 }

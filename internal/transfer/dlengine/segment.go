@@ -30,6 +30,18 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+var downloadBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 256<<10)
+		return &buf
+	},
+}
+
+func getDownloadBuf() (*[]byte, []byte) {
+	p := downloadBufPool.Get().(*[]byte)
+	return p, *p
+}
+
 // Defaults mirroring sane aria2 behaviour.
 const (
 	DefaultConcurrency = 8
@@ -337,7 +349,26 @@ func download(ctx context.Context, opts Options, url, localPath string, onProgre
 	defer cancelWork()
 	g, gctx := errgroup.WithContext(workContext)
 	var mu sync.Mutex // guards st.Done writes
+	var checkpointMu sync.Mutex
 	lastCheckpoint := time.Now()
+	flushCheckpoint := func() error {
+		mu.Lock()
+		if time.Since(lastCheckpoint) < 2*time.Second {
+			mu.Unlock()
+			return nil
+		}
+		lastCheckpoint = time.Now()
+		snap := *st
+		snap.Done = append([]bool(nil), st.Done...)
+		snap.PartialBytes = append([]int64(nil), st.PartialBytes...)
+		mu.Unlock()
+		checkpointMu.Lock()
+		defer checkpointMu.Unlock()
+		if err := f.Sync(); err != nil {
+			return err
+		}
+		return persistState(statePath, &snap)
+	}
 
 	fetchChunk := func(chunkIdx int) error {
 		start := int64(chunkIdx) * opts.ChunkSize
@@ -377,16 +408,8 @@ func download(ctx context.Context, opts Options, url, localPath string, onProgre
 				mu.Lock()
 				st.Done[chunkIdx] = true
 				st.PartialBytes[chunkIdx] = 0
-				var checkpointErr error
-				if time.Since(lastCheckpoint) >= time.Second {
-					checkpointErr = f.Sync()
-					if checkpointErr == nil {
-						checkpointErr = persistState(statePath, st)
-					}
-					lastCheckpoint = time.Now()
-				}
 				mu.Unlock()
-				return checkpointErr
+				return flushCheckpoint()
 			}
 			lastErr = err
 			var statusErr *httpStatusError
@@ -452,16 +475,8 @@ func download(ctx context.Context, opts Options, url, localPath string, onProgre
 			case <-done:
 				return
 			case <-ticker.C:
-				mu.Lock()
-				if time.Since(lastCheckpoint) >= time.Second {
-					periodicCheckpointError = f.Sync()
-					if periodicCheckpointError == nil {
-						periodicCheckpointError = persistState(statePath, st)
-					}
-					lastCheckpoint = time.Now()
-				}
-				mu.Unlock()
-				if periodicCheckpointError != nil {
+				if cpErr := flushCheckpoint(); cpErr != nil {
+					periodicCheckpointError = cpErr
 					cancelWork()
 					return
 				}
@@ -740,7 +755,8 @@ func fetchRange(ctx context.Context, hc *http.Client, opts Options, url string, 
 	if err := validator.verifyResponse(resp.Header); err != nil {
 		return err
 	}
-	buf := make([]byte, 256<<10)
+	bufPtr, buf := getDownloadBuf()
+	defer downloadBufPool.Put(bufPtr)
 	written := int64(0)
 	committed := false
 	preservePartial := false
@@ -984,7 +1000,8 @@ func singleStream(ctx context.Context, hc *http.Client, opts Options, url, local
 	if limiter == nil {
 		limiter = newSpeedLimiter(opts.MaxSpeed)
 	}
-	buf := make([]byte, 256<<10)
+	bufPtr, buf := getDownloadBuf()
+	defer downloadBufPool.Put(bufPtr)
 	last := time.Now()
 	speed := newSpeedEstimator(last, written)
 	for {
@@ -1353,14 +1370,16 @@ func (l *SharedLimiter) SetRate(rate int64) {
 
 var _ = filepath.Base
 
-// proxyFunc returns a proxy function that honors the netx global proxy first,
-// then the OS manual proxy and finally HTTP_PROXY/HTTPS_PROXY.
+// proxyFunc returns a dynamic proxy function that honors the netx global proxy
+// first, then the OS manual proxy and finally HTTP_PROXY/HTTPS_PROXY.
 func proxyFunc() func(*http.Request) (*url.URL, error) {
-	gp := netx.EffectiveProxyURL()
-	if gp != "" {
-		if u, err := url.Parse(gp); err == nil && u.Scheme != "" {
-			return http.ProxyURL(u)
+	return func(req *http.Request) (*url.URL, error) {
+		gp := netx.EffectiveProxyURL()
+		if gp != "" {
+			if u, err := url.Parse(gp); err == nil && u.Scheme != "" {
+				return u, nil
+			}
 		}
+		return http.ProxyFromEnvironment(req)
 	}
-	return http.ProxyFromEnvironment
 }

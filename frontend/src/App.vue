@@ -242,6 +242,10 @@ function refresh() {
     if (my !== refreshEpoch) return
     accounts.value = list || []
     syncAccountAuthState(accounts.value)
+    if (infoAcc.value) {
+      const updatedInfo = accounts.value.find((a) => a.user_id === infoAcc.value.user_id)
+      if (updatedInfo) infoAcc.value = updatedInfo
+    }
     const available = orderedAccounts.value
     if (current.value) {
       const found = available.find((a) => a.user_id === current.value.user_id)
@@ -391,6 +395,11 @@ function toast(msg, type = '', action = null) {
   if (duplicate) return duplicate.id
   const labels = { success: '已完成', error: '操作失败', warn: '需要注意', info: '提示' }
   const item = { id, msg: message, type: normalizedType, label: labels[normalizedType], createdAt: Date.now(), action: action?.repair || action?.tab === 'transfer' ? action : null }
+  while (toasts.value.length >= 5) {
+    const oldest = toasts.value[0]
+    if (oldest) dismissToast(oldest.id)
+    else break
+  }
   toasts.value.push(item)
   const lifetime = item.action ? 6500 : normalizedType === 'error' ? 6500 : 3600
   toastTimers.set(id, setTimeout(() => dismissToast(id), lifetime))
@@ -430,14 +439,19 @@ function onKey(e) {
       dualPane.value = !dualPane.value
       break
     case 'global:search':
+      if (dialogOpen && !showSearch.value && !showQuickOpen.value) return
       e.preventDefault()
+      showQuickOpen.value = false
       showSearch.value = true
       return
     case 'global:quick-open':
+      if (dialogOpen && !showQuickOpen.value && !showSearch.value) return
       e.preventDefault()
+      showSearch.value = false
       showQuickOpen.value = !showQuickOpen.value
       return
     default:
+      if (dialogOpen) return
       if (shortcut.scope === 'global' && shortcut.id.startsWith('switch:')) { switchTab(shortcut.id.slice(7)); e.preventDefault() }
       return
   }
@@ -451,17 +465,35 @@ function preventNativeContextMenu(e) {
   e.preventDefault()
 }
 
-function onQuickAction(action) {
+async function waitForPanView() {
+  await nextTick()
+  for (let attempt = 0; attempt < 20 && !panView.value; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  return panView.value
+}
+
+async function onQuickAction(action) {
   if (action === 'toggle-theme') quickToggleTheme()
-  else if (action === 'refresh') {
+  else if (action === 'toggle-dual') {
     switchTab('pan')
-    panView.value?.refresh()
+    dualPane.value = !dualPane.value
+  } else if (action === 'add-account') {
+    showLogin.value = true
+  } else if (action === 'global-search') {
+    showSearch.value = true
+  } else if (action === 'check-update') {
+    pendingUpdateInfo.value = null
+    showUpdate.value = true
+  } else if (action === 'refresh') {
+    switchTab('pan')
+    ;(await waitForPanView())?.refresh?.()
   } else if (action === 'mkdir') {
     switchTab('pan')
-    panView.value?.openMkdirModal()
+    ;(await waitForPanView())?.openMkdirModal?.()
   } else if (action === 'upload') {
     switchTab('pan')
-    panView.value?.openUploadModal()
+    ;(await waitForPanView())?.openUploadModal?.()
   }
 }
 
@@ -606,7 +638,7 @@ onBeforeUnmount(() => {
 
     <div class="app-body">
       <AccountRail
-        v-if="tab === 'pan'"
+        v-show="tab === 'pan'"
         :accounts="orderedAccounts"
         :providers="providers"
         :current="current"
@@ -620,7 +652,7 @@ onBeforeUnmount(() => {
       />
       <main class="page-host">
         <transition :name="pageTrans" mode="out-in" @leave="finishPageLeave">
-          <KeepAlive>
+          <KeepAlive :max="4">
             <component
               :is="pageComponent"
               :key="tab"
@@ -652,12 +684,18 @@ onBeforeUnmount(() => {
     <Modal v-if="infoAcc" title="账号信息" width="420px" @close="infoAcc = null">
       <div class="kv-row"><span class="kv-label">状态</span><span>{{ healthLabels[accountHealth[infoAcc.user_id]?.status] || '未检查' }}</span></div>
       <p v-if="accountHealth[infoAcc.user_id]?.checkedAt" class="hint">最近检查：{{ new Date(accountHealth[infoAcc.user_id].checkedAt).toLocaleString() }}</p>
-      <p v-if="accountHealth[infoAcc.user_id]?.message" role="alert">{{ accountHealth[infoAcc.user_id].message }}</p>
-      <div class="workspace-controls"><button class="btn" :disabled="checkingAccount" @click="checkAccount">{{ checkingAccount ? '检查中…' : '检查' }}</button><button v-if="infoAcc.auth_state === 'reauth_required' || accountHealth[infoAcc.user_id]?.status === 'auth'" class="btn" @click="openReauthorization(infoAcc)">重新登录</button><button v-if="accountHealth[infoAcc.user_id]?.status === 'network'" class="btn" @click="infoAcc = null; switchTab('settings')">网络设置</button></div>
+      <p v-if="accountHealth[infoAcc.user_id]?.message" class="form-error" role="alert">{{ accountHealth[infoAcc.user_id].message }}</p>
+      <div class="panel-row" style="margin: 10px 0 12px; gap: 8px;"><button class="btn sm" :disabled="checkingAccount" @click="checkAccount">{{ checkingAccount ? '检查中…' : '检查' }}</button><button v-if="infoAcc.auth_state === 'reauth_required' || accountHealth[infoAcc.user_id]?.status === 'auth'" class="btn sm primary" @click="openReauthorization(infoAcc)">重新登录</button><button v-if="accountHealth[infoAcc.user_id]?.status === 'network'" class="btn sm" @click="infoAcc = null; switchTab('settings')">网络设置</button></div>
       <div class="kv-row"><span class="kv-label">账号</span><span style="user-select:text">{{ accountName(infoAcc) }}</span></div>
       <div class="kv-row"><span class="kv-label">网盘</span><span>{{ providerLabel(infoAcc) }}</span></div>
-      <div class="kv-row" v-if="infoAcc.usage && infoAcc.usage.size">
-        <span class="kv-label">容量</span><span>{{ infoAcc.usage.usedStr }} / {{ infoAcc.usage.sizeStr }}</span>
+      <div class="kv-row" v-if="infoAcc.usage && (infoAcc.usage.size || infoAcc.usage.type === 'unlimited')">
+        <span class="kv-label">容量</span><span>{{ infoAcc.usage.type === 'unlimited' ? (infoAcc.usage.used ? `${infoAcc.usage.usedStr} / 不限量` : '空间不限量') : `${infoAcc.usage.usedStr} / ${infoAcc.usage.sizeStr}` }}</span>
+      </div>
+      <div class="kv-row" v-if="infoAcc.family_usage && infoAcc.family_usage.size">
+        <span class="kv-label">家庭云</span><span>{{ infoAcc.family_usage.usedStr }} / {{ infoAcc.family_usage.sizeStr }}</span>
+      </div>
+      <div class="kv-row" v-if="infoAcc.download_quota && infoAcc.download_quota.size">
+        <span class="kv-label">今日下载</span><span>{{ infoAcc.download_quota.usedStr }} / {{ infoAcc.download_quota.sizeStr }}</span>
       </div>
       <div class="kv-row" v-if="infoAcc.token && infoAcc.token.vipname">
         <span class="kv-label">会员</span><span class="badge primary">{{ infoAcc.token.vipname }}</span>
@@ -711,7 +749,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 v-if="renameIcon"
-                class="btn sm text"
+                class="btn sm"
                 type="button"
                 title="恢复为该网盘的默认图标"
                 @click="renameIcon = ''"
@@ -769,7 +807,7 @@ onBeforeUnmount(() => {
             :size="13"
           />
         </span>
-        <span class="t-message">{{ t.msg }}</span>
+        <span class="t-message" :title="t.msg">{{ t.msg }}</span>
         <button v-if="t.action" class="toast-action" type="button" @click="onToastAction(t)">{{ t.action.label }}</button>
         <button class="toast-close" type="button" title="关闭通知" aria-label="关闭通知" @click="dismissToast(t.id)">
           <UiIcon name="close" :size="11" />

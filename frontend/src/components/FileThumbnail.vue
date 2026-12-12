@@ -1,11 +1,19 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps({ source: String, icon: String, size: Number, failures: Set })
 const emit = defineEmits(['failed'])
 const loadedSource = ref('')
-const candidate = computed(() => props.source && !props.failures?.has(props.source) ? props.source : '')
+const localFailed = ref('')
+watch(() => props.source, (next) => {
+  if (localFailed.value && localFailed.value !== next) localFailed.value = ''
+})
+const candidate = computed(() => {
+  const src = props.source
+  if (!src || localFailed.value === src || props.failures?.has(src)) return ''
+  return src
+})
 const ready = computed(() => !!candidate.value && loadedSource.value === candidate.value)
 
 function onLoad(event) {
@@ -15,6 +23,7 @@ function onError(event) {
   const failedSource = event.currentTarget.getAttribute('src')
   if (failedSource !== candidate.value) return
   loadedSource.value = ''
+  localFailed.value = failedSource
   emit('failed', failedSource)
 }
 </script>

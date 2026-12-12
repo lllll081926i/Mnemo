@@ -435,9 +435,26 @@ function copyAll(h, key) {
   copy(lines.join('\n'), '已复制分享信息', key)
 }
 
+function sharePolicyLabel(policy) {
+  switch (String(policy || '').toLowerCase()) {
+    case 'public':
+    case 'anonymous':
+    case 'viewer':
+      return '持链接可访问'
+    case 'password':
+      return '需提取码访问'
+    case 'editor':
+      return '持链接可编辑'
+    case 'presigned':
+      return '临时直链访问'
+    default:
+      return '访问范围未记录'
+  }
+}
+
 function canCancel(h) {
   const account = accountOf(h.account_id)
-  return Boolean(account && h.drive_id && h.share_id && capsOf(account, props.providers).cancelCreatedShares)
+  return Boolean(account && h.drive_id && (h.share_id || h.share_url) && capsOf(account, props.providers).cancelCreatedShares)
 }
 
 function isCancelling(h, idx) {
@@ -490,7 +507,9 @@ function activateView() {
   if (viewActive) return
   viewActive = true
   expiryNow.value = Date.now()
-  expiryTimer = setInterval(() => { expiryNow.value = Date.now() }, 60000)
+  expiryTimer = setInterval(() => {
+    if (history.value.some((r) => r.expiration)) expiryNow.value = Date.now()
+  }, 60000)
   refresh()
   offs.push(onEvent('account:changed', refresh))
   offs.push(onEvent('share:history-changed', refresh))
@@ -593,7 +612,7 @@ onBeforeUnmount(deactivateView)
                 <div class="share-record-link" :title="entry.raw.share_url"><UiIcon name="link" :size="12" /><span>{{ entry.raw.share_url }}</span></div>
               </div>
               <div class="share-record-side">
-				<span class="sg-desc">{{ entry.raw.remote_status === 'active' ? '已创建' : '本地记录' }} · {{ entry.raw.share_policy === 'public' ? '持链接可访问' : '访问范围未记录' }} · {{ entry.raw.share_pwd ? '含提取码' : '未记录提取码' }}</span>
+                <span class="sg-desc">{{ entry.raw.remote_status === 'active' ? '已创建' : '本地记录' }} · {{ sharePolicyLabel(entry.raw.share_policy) }} · {{ entry.raw.share_pwd ? '含提取码' : '未记录提取码' }}</span>
                 <span v-if="entry.raw.share_pwd" class="share-passcode" title="提取码"><UiIcon name="info" :size="11" />{{ entry.raw.share_pwd }}</span>
                 <div class="share-record-actions">
                   <button class="btn-circle" title="打开分享链接" :disabled="!entry.raw.share_url" @click="openLink(entry.raw)"><UiIcon name="external" :size="14" /></button>

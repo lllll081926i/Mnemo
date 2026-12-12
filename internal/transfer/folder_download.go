@@ -171,6 +171,16 @@ func (m *Manager) folderCheckpoint(task *model.DownloadTask) error {
 }
 
 func (m *Manager) scanDownloadFolder(ctx context.Context, task *model.DownloadTask) error {
+	m.mu.Lock()
+	seen := make(map[string]bool, len(task.FolderEntries)+64)
+	occupied := make(map[string]bool, len(task.FolderEntries)*3+192)
+	for _, item := range task.FolderEntries {
+		seen[item.FileID] = true
+		key := strings.ToLower(item.RelativePath)
+		occupied[key], occupied[key+".part"], occupied[key+".state.json"] = true, true, true
+	}
+	scanCursor := 0
+	m.mu.Unlock()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -178,9 +188,11 @@ func (m *Manager) scanDownloadFolder(ctx context.Context, task *model.DownloadTa
 		m.mu.Lock()
 		position := -1
 		var entry model.DownloadEntry
-		for index, item := range task.FolderEntries {
+		for index := scanCursor; index < len(task.FolderEntries); index++ {
+			item := task.FolderEntries[index]
 			if item.IsDir && !item.Scanned {
 				position, entry = index, item
+				scanCursor = index + 1
 				break
 			}
 		}
@@ -208,13 +220,6 @@ func (m *Manager) scanDownloadFolder(ctx context.Context, task *model.DownloadTa
 			}
 		}
 		m.mu.Lock()
-		seen := make(map[string]bool, len(task.FolderEntries))
-		occupied := make(map[string]bool, len(task.FolderEntries)*3)
-		for _, item := range task.FolderEntries {
-			seen[item.FileID] = true
-			key := strings.ToLower(item.RelativePath)
-			occupied[key], occupied[key+".part"], occupied[key+".state.json"] = true, true, true
-		}
 		for _, file := range files {
 			if file.FileID == "" {
 				err = fmt.Errorf("目录返回了没有身份信息的项目")
@@ -304,6 +309,17 @@ func (m *Manager) runFolderDownload(task *model.DownloadTask) {
 	}
 	retried := map[string]bool{}
 	refreshedParents := map[string]bool{}
+	type schedEntry struct {
+		entry   model.DownloadEntry
+		childID string
+	}
+	fileEntries := make([]schedEntry, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir {
+			fileEntries = append(fileEntries, schedEntry{entry: e, childID: folderChildID(task.ID, e.FileID)})
+		}
+	}
+	nextCursor := 0
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -337,15 +353,20 @@ func (m *Manager) runFolderDownload(task *model.DownloadTask) {
 		}
 		limit := m.maxConcurrent
 		m.mu.Unlock()
-		for _, entry := range entries {
-			if entry.IsDir || active >= limit {
-				continue
-			}
-			id := folderChildID(task.ID, entry.FileID)
+		for nextCursor < len(fileEntries) && active < limit {
+			se := fileEntries[nextCursor]
+			entry := se.entry
+			id := se.childID
 			m.mu.Lock()
 			child := m.tasks[id]
+			stillStopping := child != nil && (child.Status == "paused" || child.Status == "failed") && !retried[id] && m.cancels[id] != nil
 			eligible := child == nil || ((child.Status == "paused" || child.Status == "failed") && !retried[id] && m.cancels[id] == nil)
 			m.mu.Unlock()
+			if stillStopping {
+				// 刚暂停的子任务旧 goroutine 尚未释放 cancel，留到下个 tick 再检查，绝不永久跳过
+				break
+			}
+			nextCursor++
 			if !eligible {
 				continue
 			}

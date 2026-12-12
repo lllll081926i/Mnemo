@@ -80,8 +80,9 @@ func (d *Driver) ListFavorites(ctx context.Context, c drive.Context) ([]model.Fi
 	return out, nil
 }
 
-// withFavoriteClient 仅在服务端明确拒绝登录凭据时刷新会话并重试一次。
-func (d *Driver) withFavoriteClient(ctx context.Context, c drive.Context, operation func(*client) error) error {
+// withClient 统一在服务端返回 401/未认证时尝试刷新会话并重试一次，
+// 防止短期 access_token 过期或并发轮换将有效账号直接误判为登录失效。
+func (d *Driver) withClient(ctx context.Context, c drive.Context, operation func(*client) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -92,14 +93,18 @@ func (d *Driver) withFavoriteClient(ctx context.Context, c drive.Context, operat
 	if !errors.Is(err, drive.ErrUnauthorized) || c.Token == nil || strings.TrimSpace(c.Token.RefreshToken) == "" {
 		return err
 	}
-	if _, err := d.RefreshAccount(ctx, c, c.Token); err != nil {
-		return err
+	if _, refreshErr := d.RefreshAccount(ctx, c, c.Token); refreshErr != nil {
+		return refreshErr
 	}
 	cl, err = clientOf(c)
 	if err != nil {
 		return err
 	}
 	return operation(cl)
+}
+
+func (d *Driver) withFavoriteClient(ctx context.Context, c drive.Context, operation func(*client) error) error {
+	return d.withClient(ctx, c, operation)
 }
 
 func clientOf(c drive.Context) (*client, error) {
@@ -122,24 +127,27 @@ func clientOf(c drive.Context) (*client, error) {
 }
 
 func (d *Driver) List(ctx context.Context, c drive.Context, dirID string, _ *drive.ListOptions) ([]model.File, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	return listPages(ctx, cl, c, dirID, false)
+	var files []model.File
+	err := d.withClient(ctx, c, func(cl *client) error {
+		var listErr error
+		files, listErr = listPages(ctx, cl, c, dirID, false)
+		return listErr
+	})
+	return files, err
 }
 
 func (d *Driver) ListPaged(ctx context.Context, c drive.Context, dirID, marker string, _ *drive.ListOptions) (*drive.DirPage, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	rooted := rootID(dirID)
-	items, next, err := cl.ListPage(ctx, rooted, marker, false)
-	if err != nil {
-		return nil, err
-	}
-	return &drive.DirPage{Items: mapFiles(items, c.DriveID, rooted), NextMarker: next}, nil
+	var page *drive.DirPage
+	err := d.withClient(ctx, c, func(cl *client) error {
+		items, next, listErr := cl.ListPage(ctx, rooted, marker, false)
+		if listErr != nil {
+			return listErr
+		}
+		page = &drive.DirPage{Items: mapFiles(items, c.DriveID, rooted), NextMarker: next}
+		return nil
+	})
+	return page, err
 }
 
 func listPages(ctx context.Context, cl *client, c drive.Context, dirID string, trashed bool) ([]model.File, error) {
@@ -151,11 +159,13 @@ func listPages(ctx context.Context, cl *client, c drive.Context, dirID string, t
 }
 
 func (d *Driver) ListTrash(ctx context.Context, c drive.Context, _ *drive.ListOptions) ([]model.File, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	return listPages(ctx, cl, c, RootID, true)
+	var files []model.File
+	err := d.withClient(ctx, c, func(cl *client) error {
+		var listErr error
+		files, listErr = listPages(ctx, cl, c, RootID, true)
+		return listErr
+	})
+	return files, err
 }
 
 func (d *Driver) GetInfo(ctx context.Context, c drive.Context, fileID string) (any, error) {
@@ -166,127 +176,122 @@ func (d *Driver) GetInfo(ctx context.Context, c drive.Context, fileID string) (a
 }
 
 func (d *Driver) GetFile(ctx context.Context, c drive.Context, fileID string) (*model.File, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	item, err := cl.Detail(ctx, fileID)
-	if err != nil {
-		return nil, err
-	}
-	f := mapFile(item, c.DriveID, firstNonEmpty(item.ParentID, "pikpak_root"))
-	return &f, nil
+	var result *model.File
+	err := d.withClient(ctx, c, func(cl *client) error {
+		item, detailErr := cl.Detail(ctx, fileID)
+		if detailErr != nil {
+			return detailErr
+		}
+		f := mapFile(item, c.DriveID, firstNonEmpty(item.ParentID, "pikpak_root"))
+		result = &f
+		return nil
+	})
+	return result, err
 }
 
 func (d *Driver) GetDownloadURL(ctx context.Context, c drive.Context, fileID string, _ int) (*model.DownloadURL, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	u, size, err := cl.DownloadURL(ctx, fileID)
-	if err != nil {
-		return nil, err
-	}
-	return &model.DownloadURL{
-		DriveID: c.DriveID, FileID: fileID, URL: u, Size: size,
-		DownloadMode: "redirect",
-	}, nil
+	var result *model.DownloadURL
+	err := d.withClient(ctx, c, func(cl *client) error {
+		u, size, urlErr := cl.DownloadURL(ctx, fileID)
+		if urlErr != nil {
+			return urlErr
+		}
+		result = &model.DownloadURL{
+			DriveID: c.DriveID, FileID: fileID, URL: u, Size: size,
+			DownloadMode: "redirect",
+		}
+		return nil
+	})
+	return result, err
 }
 
 func (d *Driver) GetVideoPreview(ctx context.Context, c drive.Context, fileID string) (*model.VideoPreview, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	p, err := cl.PlayInfo(ctx, fileID)
-	if err != nil {
-		return nil, err
-	}
-	p.DriveID = c.DriveID
-	p.FileID = fileID
-	return p, nil
+	var result *model.VideoPreview
+	err := d.withClient(ctx, c, func(cl *client) error {
+		p, playErr := cl.PlayInfo(ctx, fileID)
+		if playErr != nil {
+			return playErr
+		}
+		p.DriveID = c.DriveID
+		p.FileID = fileID
+		result = p
+		return nil
+	})
+	return result, err
 }
 
 func (d *Driver) Mkdir(ctx context.Context, c drive.Context, parentID, name string) (*drive.MkdirResult, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	res, err := cl.Mkdir(ctx, rootID(parentID), name)
-	if err != nil {
-		return nil, err
-	}
-	return &drive.MkdirResult{FileID: res.FileID, Error: res.Error}, nil
+	var result *drive.MkdirResult
+	err := d.withClient(ctx, c, func(cl *client) error {
+		res, mkdirErr := cl.Mkdir(ctx, rootID(parentID), name)
+		if mkdirErr != nil {
+			return mkdirErr
+		}
+		result = &drive.MkdirResult{FileID: res.FileID, Error: res.Error}
+		return nil
+	})
+	return result, err
 }
 
 func (d *Driver) Rename(ctx context.Context, c drive.Context, fileID, name string) (*drive.RenameResult, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	item, err := cl.Detail(ctx, fileID)
-	if err != nil {
-		return nil, err
-	}
-	if err := cl.Rename(ctx, fileID, name); err != nil {
-		return nil, err
-	}
-	return &drive.RenameResult{FileID: fileID, Name: name, ParentFileID: item.ParentID, IsDir: item.Kind == "drive#folder"}, nil
+	var result *drive.RenameResult
+	err := d.withClient(ctx, c, func(cl *client) error {
+		item, detailErr := cl.Detail(ctx, fileID)
+		if detailErr != nil {
+			return detailErr
+		}
+		if renameErr := cl.Rename(ctx, fileID, name); renameErr != nil {
+			return renameErr
+		}
+		result = &drive.RenameResult{FileID: fileID, Name: name, ParentFileID: item.ParentID, IsDir: item.Kind == "drive#folder"}
+		return nil
+	})
+	return result, err
 }
 
 func (d *Driver) Trash(ctx context.Context, c drive.Context, fileIDs []string) ([]string, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	if err := cl.Trash(ctx, fileIDs); err != nil {
+	if err := d.withClient(ctx, c, func(cl *client) error {
+		return cl.Trash(ctx, fileIDs)
+	}); err != nil {
 		return nil, err
 	}
 	return fileIDs, nil
 }
 
 func (d *Driver) Delete(ctx context.Context, c drive.Context, refs []drive.FileRef) ([]string, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	ids := refIDs(refs)
-	if err := cl.Delete(ctx, ids); err != nil {
+	if err := d.withClient(ctx, c, func(cl *client) error {
+		return cl.Delete(ctx, ids)
+	}); err != nil {
 		return nil, err
 	}
 	return ids, nil
 }
 
 func (d *Driver) Restore(ctx context.Context, c drive.Context, fileIDs []string) ([]string, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	if err := cl.Restore(ctx, fileIDs); err != nil {
+	if err := d.withClient(ctx, c, func(cl *client) error {
+		return cl.Restore(ctx, fileIDs)
+	}); err != nil {
 		return nil, err
 	}
 	return fileIDs, nil
 }
 
 func (d *Driver) Move(ctx context.Context, c drive.Context, refs []drive.FileRef, toParentID, _ string) ([]string, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	ids := refIDs(refs)
-	if err := cl.Move(ctx, ids, rootID(toParentID)); err != nil {
+	if err := d.withClient(ctx, c, func(cl *client) error {
+		return cl.Move(ctx, ids, rootID(toParentID))
+	}); err != nil {
 		return nil, err
 	}
 	return ids, nil
 }
 
 func (d *Driver) Copy(ctx context.Context, c drive.Context, refs []drive.FileRef, toParentID, _ string) ([]string, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	ids := refIDs(refs)
-	if err := cl.Copy(ctx, ids, rootID(toParentID)); err != nil {
+	if err := d.withClient(ctx, c, func(cl *client) error {
+		return cl.Copy(ctx, ids, rootID(toParentID))
+	}); err != nil {
 		return nil, err
 	}
 	return ids, nil
@@ -305,38 +310,37 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	if len(params.FileIDs) == 0 {
 		return nil, errors.New("pikpak: 创建分享至少选择一个文件")
 	}
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	res, err := cl.CreateShare(ctx, params.FileIDs, params.ShareName, params.Password, params.Expiration)
-	if err != nil {
-		return nil, err
-	}
-	expiration := res.Expiration
-	if expiration == "" {
-		expiration = params.Expiration
-	}
-	fileIDs := res.FileIDs
-	if len(fileIDs) == 0 {
-		fileIDs = append([]string(nil), params.FileIDs...)
-	}
-	return &model.ShareItem{
-		AccountID: c.UserID, DriveID: c.DriveID,
-		ShareID: res.ShareID, ShareURL: res.ShareURL, SharePwd: res.PassCode,
-		ShareName: params.ShareName, SharePolicy: "public", Expiration: expiration,
-		FileID: fileIDs[0], FileIDList: fileIDs, ShareMsg: "创建成功",
-	}, nil
+	var item *model.ShareItem
+	err := d.withClient(ctx, c, func(cl *client) error {
+		res, createErr := cl.CreateShare(ctx, params.FileIDs, params.ShareName, params.Password, params.Expiration)
+		if createErr != nil {
+			return createErr
+		}
+		expiration := res.Expiration
+		if expiration == "" {
+			expiration = params.Expiration
+		}
+		fileIDs := res.FileIDs
+		if len(fileIDs) == 0 {
+			fileIDs = append([]string(nil), params.FileIDs...)
+		}
+		item = &model.ShareItem{
+			AccountID: c.UserID, DriveID: c.DriveID,
+			ShareID: res.ShareID, ShareURL: res.ShareURL, SharePwd: res.PassCode,
+			ShareName: params.ShareName, SharePolicy: "public", Expiration: expiration,
+			FileID: fileIDs[0], FileIDList: fileIDs, ShareMsg: "创建成功",
+		}
+		return nil
+	})
+	return item, err
 }
 
 // CancelShare invalidates the remote PikPak sharing link before the app drops
 // its local history record.
 func (d *Driver) CancelShare(ctx context.Context, c drive.Context, share model.ShareHistoryEntry) error {
-	cl, err := clientOf(c)
-	if err != nil {
-		return err
-	}
-	return cl.DeleteShare(ctx, share.ShareID)
+	return d.withClient(ctx, c, func(cl *client) error {
+		return cl.DeleteShare(ctx, share.ShareID)
+	})
 }
 
 func (c *client) findUploadConflict(ctx context.Context, parentID, name string) (*File, error) {
@@ -561,15 +565,33 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 	if deviceID == "" {
 		deviceID = token.UserName
 	}
+	accountID := strings.TrimSpace(token.ProviderAccountID)
+	if accountID == "" {
+		accountID = model.StripUserID(providerID, token.UserID)
+	}
 	hc := netx.NewClientWithSystemProxy(60 * time.Second)
-	auth, err := refreshToken(ctx, hc, deviceID, refresh)
+	auth, err := refreshTokenWithAccount(ctx, hc, deviceID, accountID, access, refresh)
 	if err != nil {
+		if reloadErr := drive.ReloadToken(c); reloadErr == nil && token.AccessToken != "" && (token.RefreshToken != refresh || token.AccessToken != access) {
+			return token, nil
+		}
+		// 若当前 access_token 经实测仍可正常访问网盘（例如刚登录成功但 refresh 端临时拒绝），
+		// 保留有效会话并刷新配额，绝不误判为登录失效。
+		if strings.TrimSpace(token.AccessToken) != "" {
+			if cl := newClient(token.AccessToken, deviceID, accountID); cl != nil {
+				if used, total, aboutErr := cl.AboutCheck(ctx); aboutErr == nil {
+					token.UsedSize, token.TotalSize = used, total
+					return token, nil
+				}
+			}
+		}
 		message := strings.ToLower(err.Error())
 		if strings.Contains(message, "invalid_grant") || strings.Contains(message, "invalid refresh") || strings.Contains(message, "refresh token") && strings.Contains(message, "expired") {
-			if reloadErr := drive.ReloadToken(c); reloadErr == nil && token.AccessToken != "" && (token.RefreshToken != refresh || token.AccessToken != access) {
-				return token, nil
-			}
 			return nil, drive.AuthExpired("PikPak 登录已失效，请重新登录")
+		}
+		// 非确定性 refresh 失败（如临时 401/风控/验证码）严禁以 ErrUnauthorized 永久标记账号失效。
+		if errors.Is(err, drive.ErrUnauthorized) {
+			return nil, errors.New("pikpak: 会话刷新暂时失败，请稍后重试")
 		}
 		return nil, err
 	}
@@ -588,8 +610,17 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 	if err := drive.PersistToken(c); err != nil {
 		return nil, err
 	}
-	if cl := newClient(auth.AccessToken, deviceID, token.ProviderAccountID); cl != nil {
-		token.UsedSize, token.TotalSize = cl.About(ctx)
+	if cl := newClient(auth.AccessToken, deviceID, accountID); cl != nil {
+		if used, total, aboutErr := cl.AboutCheck(ctx); aboutErr == nil && total > 0 {
+			token.UsedSize = used
+			token.TotalSize = total
+			token.FreeSize = max(0, total-used)
+		}
+		if token.TotalSize >= 1<<40 || strings.TrimSpace(token.VIPName) != "" {
+			token.DailyDownloadLimit = 0
+		} else if token.DailyDownloadLimit == 0 {
+			token.DailyDownloadLimit = PikPakFreeDailyDownloadLimit
+		}
 	}
 	return token, nil
 }
@@ -686,54 +717,52 @@ type shareDetailResp struct {
 
 // ImportShareSession implements drive.ShareImportDriver.
 func (d *Driver) ImportShareSession(ctx context.Context, c drive.Context, shareURL, password string) (*drive.ShareImportSession, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	shareID, passCode := parsePikPakShareURL(shareURL)
-	if password != "" {
+	if password = strings.TrimSpace(password); password != "" {
 		passCode = password
 	}
 	if shareID == "" {
 		return nil, errors.New("pikpak: 无效的分享链接")
 	}
-	// Step 1: GET /drive/v1/share → pass_code_token
-	q := url.Values{}
-	q.Set("share_id", shareID)
-	if passCode != "" {
-		q.Set("pass_code", passCode)
-	}
-	var info shareInfoResp
-	if err := cl.get(ctx, "/drive/v1/share", q, &info); err != nil {
-		return nil, err
-	}
-	switch info.ShareStatus {
-	case "PASS_CODE_EMPTY":
-		return nil, errors.New("该分享需要访问密码")
-	case "PASS_CODE_ERROR":
-		return nil, errors.New("访问密码错误")
-	}
-	rootFileID := info.FileID
-	if rootFileID == "" {
-		rootFileID = info.ID
-	}
-	if rootFileID == "" {
-		rootFileID = "root"
-	}
-	// Step 2: GET /drive/v1/share/detail → list files
-	files, err := pikpakShareListAll(ctx, cl, shareID, info.PassCodeToken, rootFileID)
-	if err != nil {
-		return nil, err
-	}
-	return &drive.ShareImportSession{
-		Provider:      providerID,
-		ShareURL:      shareURL,
-		ShareID:       shareID,
-		Password:      passCode,
-		PassCodeToken: info.PassCodeToken,
-		RootFileID:    rootFileID,
-		Files:         files,
-	}, nil
+	var session *drive.ShareImportSession
+	err := d.withClient(ctx, c, func(cl *client) error {
+		// Step 1: GET /drive/v1/share → pass_code_token
+		q := url.Values{}
+		q.Set("share_id", shareID)
+		if passCode != "" {
+			q.Set("pass_code", passCode)
+		}
+		var info shareInfoResp
+		if err := cl.get(ctx, "/drive/v1/share", q, &info); err != nil {
+			return err
+		}
+		switch info.ShareStatus {
+		case "PASS_CODE_EMPTY":
+			return errors.New("该分享需要访问密码")
+		case "PASS_CODE_ERROR":
+			return errors.New("访问密码错误")
+		}
+		rootFileID := info.FileID
+		if rootFileID == "" {
+			rootFileID = info.ID
+		}
+		// Step 2: GET /drive/v1/share/detail → list files (根目录不传字面量 "root")
+		files, err := pikpakShareListAll(ctx, cl, shareID, info.PassCodeToken, rootFileID)
+		if err != nil {
+			return err
+		}
+		session = &drive.ShareImportSession{
+			Provider:      providerID,
+			ShareURL:      shareURL,
+			ShareID:       shareID,
+			Password:      passCode,
+			PassCodeToken: info.PassCodeToken,
+			RootFileID:    rootFileID,
+			Files:         files,
+		}
+		return nil
+	})
+	return session, err
 }
 
 func pikpakShareListAll(ctx context.Context, cl *client, shareID, passCodeToken, parentID string) ([]drive.ShareImportFile, error) {
@@ -743,7 +772,9 @@ func pikpakShareListAll(ctx context.Context, cl *client, shareID, passCodeToken,
 	for {
 		q := url.Values{}
 		q.Set("share_id", shareID)
-		q.Set("parent_id", parentID)
+		if parentID != "" && parentID != "root" && parentID != RootID {
+			q.Set("parent_id", parentID)
+		}
 		q.Set("pass_code_token", passCodeToken)
 		q.Set("thumbnail_size", "SIZE_LARGE")
 		q.Set("with_audit", "true")
@@ -796,10 +827,6 @@ func (d *Driver) SaveShareReceipt(ctx context.Context, c drive.Context, session 
 	if len(fileIDs) == 0 {
 		return nil, errors.New("pikpak: 至少选择一个分享文件")
 	}
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	parent := toParentID
 	if parent == "" || parent == "root" || parent == RootID || parent == "*" {
 		parent = ""
@@ -811,7 +838,9 @@ func (d *Driver) SaveShareReceipt(ctx context.Context, c drive.Context, session 
 		"parent_id":       parent,
 	}
 	var receipt shareTaskReceipt
-	if err := cl.jsonDo(ctx, http.MethodPost, "/drive/v1/share/restore", body, &receipt, nil); err != nil {
+	if err := d.withClient(ctx, c, func(cl *client) error {
+		return cl.jsonDo(ctx, http.MethodPost, "/drive/v1/share/restore", body, &receipt, nil)
+	}); err != nil {
 		return nil, err
 	}
 	items := make([]model.ShareImportItem, 0, len(fileIDs))
@@ -829,7 +858,7 @@ func parsePikPakShareURL(raw string) (shareID, passCode string) {
 	}
 	// url.Parse treats a link without a scheme as a path. Normalize it so
 	// `mypikpak.com/s/<id>` behaves the same as the copied HTTPS link.
-	u, err := driveutil.ParseShareURL(raw, "mypikpak.com", "pikpak.me")
+	u, err := driveutil.ParseShareURL(raw, "mypikpak.com", "mypikpak.net", "pikpak.me")
 	if err != nil {
 		return "", ""
 	}
@@ -862,44 +891,45 @@ func parsePikPakShareURL(raw string) (shareID, passCode string) {
 
 // OfflineCreate submits a cloud offline task (magnet/link) to PikPak servers.
 func (d *Driver) OfflineCreate(ctx context.Context, c drive.Context, url, fileName, parentID string) (taskID, fileID string, err error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return "", "", err
-	}
-	return cl.OfflineCreate(ctx, url, fileName, parentID)
+	err = d.withClient(ctx, c, func(cl *client) error {
+		var createErr error
+		taskID, fileID, createErr = cl.OfflineCreate(ctx, url, fileName, parentID)
+		return createErr
+	})
+	return taskID, fileID, err
 }
 
 // OfflineList returns PikPak offline tasks.
 func (d *Driver) OfflineList(ctx context.Context, c drive.Context) ([]drive.OfflineTask, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	tasks, err := cl.OfflineList(ctx)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]drive.OfflineTask, 0, len(tasks))
-	for _, task := range tasks {
-		result = append(result, drive.OfflineTask(task))
-	}
-	return result, nil
+	var result []drive.OfflineTask
+	err := d.withClient(ctx, c, func(cl *client) error {
+		tasks, listErr := cl.OfflineList(ctx)
+		if listErr != nil {
+			return listErr
+		}
+		result = make([]drive.OfflineTask, 0, len(tasks))
+		for _, task := range tasks {
+			result = append(result, drive.OfflineTask(task))
+		}
+		return nil
+	})
+	return result, err
 }
 
 // OfflineFind locates one task by task id or file id.
 func (d *Driver) OfflineFind(ctx context.Context, c drive.Context, taskID, fileID string) (*OfflineTask, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
-	return cl.FindOfflineTask(ctx, taskID, fileID)
+	var found *OfflineTask
+	err := d.withClient(ctx, c, func(cl *client) error {
+		var findErr error
+		found, findErr = cl.FindOfflineTask(ctx, taskID, fileID)
+		return findErr
+	})
+	return found, err
 }
 
 // OfflineDelete cancels and removes offline tasks.
 func (d *Driver) OfflineDelete(ctx context.Context, c drive.Context, taskIDs []string, deleteFiles bool) error {
-	cl, err := clientOf(c)
-	if err != nil {
-		return err
-	}
-	return cl.OfflineDelete(ctx, taskIDs, deleteFiles)
+	return d.withClient(ctx, c, func(cl *client) error {
+		return cl.OfflineDelete(ctx, taskIDs, deleteFiles)
+	})
 }

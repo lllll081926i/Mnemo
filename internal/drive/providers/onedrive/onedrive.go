@@ -535,6 +535,13 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 		return nil, err
 	}
 	item, err := cl.CreateLink(ctx, params.FileIDs[0], params.Expiration, params.Password)
+	if err != nil && isGraphAuthenticationFailure(err) {
+		if fresh, refreshErr := refreshedClientAfterGraphAuthFailure(ctx, c, err); refreshErr == nil {
+			item, err = fresh.CreateLink(ctx, params.FileIDs[0], params.Expiration, params.Password)
+		} else {
+			return nil, refreshErr
+		}
+	}
 	if err != nil || item == nil {
 		return item, err
 	}
@@ -561,7 +568,15 @@ func (d *Driver) CancelShare(ctx context.Context, c drive.Context, share model.S
 	if err != nil {
 		return err
 	}
-	return cl.DeletePermission(ctx, share.FileID, share.ShareID)
+	err = cl.DeletePermission(ctx, share.FileID, share.ShareID)
+	if err != nil && isGraphAuthenticationFailure(err) {
+		if fresh, refreshErr := refreshedClientAfterGraphAuthFailure(ctx, c, err); refreshErr == nil {
+			return fresh.DeletePermission(ctx, share.FileID, share.ShareID)
+		} else {
+			return refreshErr
+		}
+	}
+	return err
 }
 
 // UploadOneFile uploads one file (simple PUT for small, upload session for large).
@@ -778,12 +793,10 @@ func fetchOneDriveProfile(ctx context.Context, accessToken string, tok *model.To
 		if driveInfo.ID != "" {
 			tok.DefaultDriveID = model.BuildDriveID(providerID, driveInfo.ID)
 		}
-		if driveInfo.Quota != nil {
+		if driveInfo.Quota != nil && driveInfo.Quota.Total > 0 {
 			tok.TotalSize = driveInfo.Quota.Total
-			tok.UsedSize = driveInfo.Quota.Used
-			if tok.TotalSize > tok.UsedSize {
-				tok.FreeSize = tok.TotalSize - tok.UsedSize
-			}
+			tok.UsedSize = max(0, driveInfo.Quota.Used)
+			tok.FreeSize = max(0, tok.TotalSize-tok.UsedSize)
 		}
 	}
 }

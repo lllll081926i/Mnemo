@@ -3,12 +3,13 @@
 // 1. 图片画廊（缩放/拖拽平移/90度旋转/翻页/胶卷条）
 // 2. 文本与代码专业预览/编辑器（大屏自适应/最大化全屏/滚动同步/防折行排布/Markdown精美排版/Ctrl+S云端回传/状态栏）
 // 3. 音频播放；PDF 与新版 Office 文档站内只读预览，支持时跳转官网编辑
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, nextTick, provide, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { PreviewURL, cachedPreviewImageURL, PinFileSnapshot, openKindOf, formatBytes, formatTime, saveCloudText, openCloudEditor, OpenBrowser, copyText, iconOf, getPlayCursor, savePlayCursor, onEvent } from '../api'
 import { getPrefs } from '../appearance'
 import { useSeekDisplay } from '../player/seek-display'
 import { createPreviewLease, createPreviewLeasePool } from '../player/preview-lease'
-import { readTextPreview } from '../player/text-preview'
+import { readTextPreview, readTextChunk, MAX_TEXT_PREVIEW_BYTES, TEXT_STREAM_CHUNK_BYTES } from '../player/text-preview'
+import { READER_CHROME_KEY, shouldToggleReaderChrome } from '../player/reader-chrome'
 import { WindowMinimise, WindowToggleMaximise, WindowIsMaximised } from '../../wailsjs/runtime/runtime'
 import Modal from './Modal.vue'
 import ConfirmModal from './ConfirmModal.vue'
@@ -31,7 +32,43 @@ const emit = defineEmits(['close', 'toast', 'saved', 'background-audio', 'stop-c
 const activeFile = ref(props.file)
 const kind = computed(() => openKindOf(activeFile.value))
 const isImmersive = computed(() => kind.value === 'image' || kind.value === 'audio')
+const isReaderKind = computed(() => kind.value === 'text' || documentKinds.has(kind.value))
+const canEditText = computed(() => !textStreamed.value && props.capabilities.upload !== false)
 const canWebEdit = computed(() => props.capabilities.webEdit && documentKinds.has(kind.value))
+
+// 沉浸式阅读 Chrome：进入阅读页面后默认隐藏顶部状态与工具条，单击正文切换启动/收起
+const readerChromeVisible = ref(false)
+const effectiveReaderChrome = computed(() => (
+  readerChromeVisible.value
+  || textMode.value === 'edit'
+  || textMode.value === 'split'
+  || showSearch.value
+  || loading.value
+  || !!error.value
+  || confirmLeaveDialog.value
+))
+function toggleReaderChrome() {
+  readerChromeVisible.value = !readerChromeVisible.value
+}
+provide(READER_CHROME_KEY, {
+  visible: effectiveReaderChrome,
+  toggle: toggleReaderChrome,
+  show: () => { readerChromeVisible.value = true },
+  hide: () => { readerChromeVisible.value = false },
+})
+let readerPointerDown = null
+function onReaderPointerDown(event) {
+  if (event.button === 0) readerPointerDown = { x: event.clientX, y: event.clientY }
+}
+function onReaderStageClick(event) {
+  if (textMode.value === 'edit' || textMode.value === 'split') return
+  if (readerPointerDown && Math.hypot(event.clientX - readerPointerDown.x, event.clientY - readerPointerDown.y) > 6) {
+    readerPointerDown = null
+    return
+  }
+  readerPointerDown = null
+  if (shouldToggleReaderChrome(event)) toggleReaderChrome()
+}
 async function editInBrowser() {
   try { await openCloudEditor(props.account.user_id, props.account.drive_id, activeFile.value.file_id) }
   catch (cause) { emit('toast', `无法打开网页编辑器：${String(cause?.message || cause)}`) }
@@ -78,10 +115,12 @@ const rotation = ref(0)
 const pos = ref({ x: 0, y: 0 })
 const isDragging = ref(false)
 const directTransform = ref(false)
-const uiHidden = ref(false) // 光标闲置后隐藏控件
+const uiHidden = ref(true) // 默认隐藏顶部状态与控制条，点击一下再启动
 const showFilm = ref(false)
 const imgSwitching = ref(false)
 let activeDragCleanup = null
+let imgPointerStart = null
+let imgClickTimer = null
 let wheelFrame = null
 const wheelSteps = []
 let idleTimer = null
@@ -160,10 +199,12 @@ function clearWheel() {
   wheelSteps.length = 0
 }
 
-// 双击：适配 ↔ 2x（锚定点击点）
+// 双击：适配 ↔ 2x（锚定点击点，同时取消单击切换 UI 计时器防闪烁）
 function onDblClick(e) {
   if (kind.value !== 'image') return
   if (e.target.closest('.pv-ctl, .pv-edge, .pv-filmstrip')) return
+  clearTimeout(imgClickTimer)
+  imgClickTimer = null
   if (Math.abs(zoom.value - 1) > 0.01 || pos.value.x || pos.value.y) resetImageTransform()
   else {
     clearWheel()
@@ -177,7 +218,7 @@ function onPointerDown(e) {
   if (kind.value !== 'image' || !layers.value.length || e.button !== 0 || activeDragCleanup) return
   if (e.target.closest('.pv-ctl, .pv-edge, .pv-filmstrip')) return
   clearWheel()
-  pokeUI()
+  imgPointerStart = { x: e.clientX, y: e.clientY, moved: false }
   directTransform.value = true
   isDragging.value = true
   const start = { x: e.clientX, y: e.clientY, pos: pos.value, scale: stageEl.value.currentCSSZoom || 1 }
@@ -189,8 +230,10 @@ function onPointerDown(e) {
   }
   const onMove = (ev) => {
     if (ev.pointerId !== e.pointerId) return
+    if (imgPointerStart && Math.hypot(ev.clientX - imgPointerStart.x, ev.clientY - imgPointerStart.y) > 4) {
+      imgPointerStart.moved = true
+    }
     point = ev
-    pokeUI()
     if (frame === null) frame = requestAnimationFrame(apply)
   }
   const cleanup = () => {
@@ -206,9 +249,19 @@ function onPointerDown(e) {
   const finish = (ev) => {
     if (ev.pointerId !== e.pointerId) return
     const latest = point
+    const wasClick = imgPointerStart && !imgPointerStart.moved
+    imgPointerStart = null
     cleanup()
-    if (ev.type === 'pointerup' && latest) { point = ev; apply() }
-    pokeUI()
+    if (ev.type === 'pointerup' && latest && !wasClick) { point = ev; apply() }
+    if (ev.type === 'pointerup' && wasClick) {
+      clearTimeout(imgClickTimer)
+      imgClickTimer = setTimeout(() => {
+        imgClickTimer = null
+        uiHidden.value = !uiHidden.value
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }, 220)
+    }
   }
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', finish)
@@ -368,6 +421,7 @@ async function prepareImage(file) {
         const oldestKey = imageCache.keys().next().value
         const oldest = imageCache.get(oldestKey)
         cachedPixels -= oldest.w * oldest.h
+        oldest.bitmap?.removeAttribute?.('src')
         imageCache.delete(oldestKey)
       }
       imageCache.set(key, entry)
@@ -726,24 +780,33 @@ const isMarkdownFile = computed(() => {
   return name.endsWith('.md') || name.endsWith('.markdown')
 })
 
-// 文本模式：'preview' (代码/文本预览) | 'markdown' (文档渲染) | 'edit' (在线编辑)
+// 文本模式：'preview' (代码/文本预览) | 'markdown' (文档渲染) | 'edit' (在线编辑) | 'split' (Markdown 分屏写作)
 const textMode = ref('preview')
-const fontSize = ref(13.5)
+const fontSize = ref(14)
 const wordWrap = ref(false) // 默认不自动换行，保持宽敞横向滚动，避免长行频繁被折断
 const showLineNumbers = ref(true)
 const encoding = ref('UTF-8')
 const copiedFull = ref(false)
 const showSearch = ref(false)
 const searchKw = ref('')
+const replaceKw = ref('')
 const searchIndex = ref(0)
 const searchInputEl = ref(null)
 const searchToggleEl = ref(null)
+const textStreamed = ref(false)
+const textLoadedBytes = ref(0)
+const textTotalBytes = ref(0)
+const textHasMore = ref(false)
+const loadingMoreText = ref(false)
+let textStreamUrl = ''
+let textStreamDecoder = null
 
 // 光标位置
 const cursorPos = ref({ line: 1, col: 1 })
 const gutterEl = ref(null)
 const viewEl = ref(null)
 const editorEl = ref(null)
+const mdPreviewEl = ref(null)
 const confirmLeaveDialog = ref(false)
 
 function countLines(value) {
@@ -753,7 +816,10 @@ function countLines(value) {
   return count
 }
 
-const currentText = computed(() => (textMode.value === 'edit' ? editContent.value : text.value))
+const isEditingMode = computed(() => textMode.value === 'edit' || textMode.value === 'split')
+const isModified = computed(() => !textStreamed.value && editContent.value !== text.value)
+const currentText = computed(() => (textStreamed.value ? text.value : editContent.value))
+const effectiveLineNumbers = computed(() => showLineNumbers.value && !wordWrap.value)
 const textLineCount = computed(() => countLines(currentText.value))
 const textBlockSize = 256
 const lineNumberBlockCache = []
@@ -762,22 +828,21 @@ function getLineNumberBlock(blockIndex, lineCount) {
   const size = Math.min(textBlockSize, lineCount - start)
   if (size === textBlockSize && lineNumberBlockCache[blockIndex]) return lineNumberBlockCache[blockIndex]
   const textChunk = Array.from({ length: size }, (_, index) => start + index + 1).join('\n')
-  if (size === textBlockSize) lineNumberBlockCache[blockIndex] = textChunk
+  if (size === textBlockSize && lineNumberBlockCache.length < 512) lineNumberBlockCache[blockIndex] = textChunk
   return textChunk
 }
 const lineNumbers = computed(() => {
-  if (!showLineNumbers.value) return []
+  if (!effectiveLineNumbers.value) return []
   const total = textLineCount.value
   const blocks = Math.ceil(total / textBlockSize)
   return Array.from({ length: blocks }, (_, block) => getLineNumberBlock(block, total))
 })
 const textBlocks = computed(() => {
-  // 编辑模式下不渲染代码预览 DOM，跳过全量拆行与分块拼接，避免大文本打字卡顿。
+  // 编辑/分屏/Markdown 模式下不渲染代码预览 DOM，跳过全量拆行与分块拼接，避免大文本打字卡顿。
   if (textMode.value !== 'preview') return []
-  const lines = text.value.split('\n')
+  const lines = currentText.value.split('\n')
   return Array.from({ length: Math.ceil(lines.length / textBlockSize) }, (_, block) => lines.slice(block * textBlockSize, (block + 1) * textBlockSize).join('\n'))
 })
-const isModified = computed(() => textMode.value === 'edit' && editContent.value !== text.value)
 
 // 语言标签识别
 const langMeta = computed(() => {
@@ -809,10 +874,17 @@ const langMeta = computed(() => {
   return map[ext] || (ext ? ext.toUpperCase() : 'Plain Text')
 })
 
-// 滚动同步（行号与内容区 100% 像素级对齐）
+// 滚动同步（行号与内容区 100% 像素级对齐，分屏模式下同步滚动 Markdown 预览）
 function onContentScroll(e) {
   if (gutterEl.value) {
     gutterEl.value.scrollTop = e.target.scrollTop
+  }
+  if (textMode.value === 'split' && mdPreviewEl.value && e.target === editorEl.value) {
+    const maxSrc = e.target.scrollHeight - e.target.clientHeight
+    const maxDst = mdPreviewEl.value.scrollHeight - mdPreviewEl.value.clientHeight
+    if (maxSrc > 0 && maxDst > 0) {
+      mdPreviewEl.value.scrollTop = (e.target.scrollTop / maxSrc) * maxDst
+    }
   }
 }
 
@@ -826,13 +898,18 @@ const lineEnding = computed(() => {
 
 const searchResult = computed(() => {
   const keyword = searchKw.value.trim()
-  if (!keyword || textMode.value === 'markdown') return null
+  if (!keyword) return null
   const pattern = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
-  if (textMode.value === 'edit') {
-    let count = 0
+  if (isEditingMode.value || textMode.value === 'markdown') {
+    const offsets = []
+    const src = currentText.value
     pattern.lastIndex = 0
-    while (pattern.exec(editContent.value)) count++
-    return { count, blocks: [], pattern, dense: false }
+    let m
+    while ((m = pattern.exec(src))) {
+      offsets.push({ start: m.index, end: m.index + m[0].length })
+      if (offsets.length >= 2000) break
+    }
+    return { count: offsets.length, offsets, blocks: [], pattern, dense: false }
   }
   let count = 0
   const limit = 400
@@ -852,7 +929,7 @@ const searchResult = computed(() => {
 const matchCount = computed(() => searchResult.value?.count || 0)
 const highlightedBlocks = computed(() => {
   const result = searchResult.value
-  if (!result?.count) return []
+  if (!result?.count || !result.blocks.length) return []
   const active = searchIndex.value
   return result.blocks.map(block => {
     let hits = block.hits
@@ -878,6 +955,19 @@ const highlightedBlocks = computed(() => {
 
 async function revealSearchHit() {
   await nextTick()
+  if (isEditingMode.value) {
+    const el = editorEl.value
+    const hit = searchResult.value?.offsets?.[searchIndex.value]
+    if (!el || !hit) return
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(hit.start, hit.end)
+    // 估算目标行位置平滑滚动到视口中部
+    const before = editContent.value.slice(0, hit.start)
+    const lineIdx = countLines(before) - 1
+    el.scrollTop = Math.max(0, lineIdx * 24 - el.clientHeight / 2)
+    updateCursorPos({ target: el })
+    return
+  }
   const view = viewEl.value
   const hit = view?.querySelector('.pv-search-hit.current')
   if (!hit) return
@@ -893,9 +983,27 @@ async function revealSearchHit() {
 
 function stepSearch(direction) {
   const count = matchCount.value
-  if (!count || textMode.value !== 'preview') return
+  if (!count) return
   searchIndex.value = (searchIndex.value + direction + count) % count
   void revealSearchHit()
+}
+
+function replaceCurrentMatch() {
+  if (!isEditingMode.value || !matchCount.value) return
+  const hit = searchResult.value?.offsets?.[searchIndex.value]
+  if (!hit) return
+  editContent.value = editContent.value.slice(0, hit.start) + replaceKw.value + editContent.value.slice(hit.end)
+  void revealSearchHit()
+}
+
+function replaceAllMatches() {
+  if (!isEditingMode.value || !matchCount.value) return
+  const kw = searchKw.value.trim()
+  if (!kw) return
+  const pattern = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+  const count = matchCount.value
+  editContent.value = editContent.value.replace(pattern, () => replaceKw.value)
+  emit('toast', `已替换 ${count} 处匹配`, 'success')
 }
 
 watch([searchKw, currentText, textMode], () => {
@@ -968,9 +1076,9 @@ function onEditorKeyDown(e) {
   }
 }
 
-// 保存修改回传云端
+// 保存修改回传云端（自动保留原文件编码 UTF-8 / UTF-8 BOM / GBK）
 async function doSaveText() {
-  if (saving.value || !isModified.value) return
+  if (saving.value || !isModified.value || !canEditText.value) return
   saving.value = true
   try {
     const parentId = activeFile.value.parent_file_id || 'root'
@@ -979,10 +1087,11 @@ async function doSaveText() {
       props.account.drive_id,
       parentId,
       activeFile.value.name,
-      editContent.value
+      editContent.value,
+      encoding.value,
     )
     text.value = editContent.value
-    emit('toast', '保存成功，已上传到网盘', 'success')
+    emit('toast', `保存成功（${encoding.value}），已上传到网盘`, 'success')
     emit('saved')
   } catch (e) {
     emit('toast', '保存失败: ' + String(e), 'error')
@@ -1024,14 +1133,29 @@ function renderMarkdown(src) {
 
   // 代码块提取 (```lang ... ```)
   const codeBlocks = []
-  let md = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+  let md = src.replace(/\r\n/g, '\n').replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     const idx = codeBlocks.length
     const safeLang = escapeHtml(lang || 'code')
-    const safeCode = escapeHtml(code.trim())
+    const safeCode = escapeHtml(code.replace(/\n$/, ''))
     codeBlocks.push(
-      `<div class="md-code-block"><div class="md-code-header"><span class="md-code-lang">${safeLang}</span></div><pre><code>${safeCode}</code></pre></div>`
+      `<div class="md-code-block"><div class="md-code-header"><span class="md-code-lang">${safeLang}</span><button type="button" class="md-code-copy" data-code-idx="${idx}">复制</button></div><pre><code>${safeCode}</code></pre></div>`
     )
     return `<!--CODEBLOCK_${idx}-->`
+  })
+
+  // GFM 表格提取
+  const tables = []
+  md = md.replace(/(^\|.+\|\n\|[\s:|-]+\|\n(?:\|.+\|\n?)*)/gm, (raw) => {
+    const lines = raw.trim().split('\n').filter(Boolean)
+    if (lines.length < 2) return raw
+    const parseCells = (line) => line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => escapeHtml(c.trim()))
+    const heads = parseCells(lines[0])
+    const bodyRows = lines.slice(2).map(parseCells)
+    const idx = tables.length
+    const th = heads.map(h => `<th>${h}</th>`).join('')
+    const tr = bodyRows.map(cells => `<tr>${heads.map((_, i) => `<td>${cells[i] ?? ''}</td>`).join('')}</tr>`).join('')
+    tables.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></div>`)
+    return `<!--TABLE_${idx}-->`
   })
 
   // 转义 HTML 字符
@@ -1049,7 +1173,7 @@ function renderMarkdown(src) {
   md = md.replace(/^# (.*$)/gim, '<h1 class="md-h1">$1</h1>')
 
   // 分割线
-  md = md.replace(/^---$/gim, '<hr class="md-hr" />')
+  md = md.replace(/^(?:---|\*\*\*|___)$/gim, '<hr class="md-hr" />')
 
   // 引用块 (转义后为 &gt;)
   md = md.replace(/^&gt;\s?(.*$)/gim, '<blockquote class="md-quote">$1</blockquote>')
@@ -1064,8 +1188,16 @@ function renderMarkdown(src) {
   md = md.replace(/^- \[x\] (.*$)/gim, '<li class="md-task-item"><span class="md-task-box checked">✓</span> <span>$1</span></li>')
   md = md.replace(/^- \[ \] (.*$)/gim, '<li class="md-task-item"><span class="md-task-box"></span> <span>$1</span></li>')
 
-  // 列表
+  // 有序列表与无序列表
+  md = md.replace(/^\d+\.\s+(.*$)/gim, '<li class="md-ol-item">$1</li>')
   md = md.replace(/^[-\*] (.*$)/gim, '<li class="md-list-item">$1</li>')
+
+  // 图片（先于链接匹配，严格清洗 URL）
+  md = md.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, imgUrl) => {
+    const src = sanitizeUrl(imgUrl)
+    if (src === '#') return escapeHtml(alt)
+    return `<img src="${src}" alt="${alt}" class="md-img" loading="lazy" />`
+  })
 
   // 链接（严格白名单与 URL 属性清洗）
   md = md.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, link) => {
@@ -1073,16 +1205,18 @@ function renderMarkdown(src) {
     return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="md-link">${label}</a>`
   })
 
-  // 将连续的列表项包裹进 <ul>，避免孤立 <li> 与多余换行
-  md = md.replace(/((?:<li class="md-(?:list|task)-item">[\s\S]*?<\/li>\n?)+)/g, (block) => {
-    return `<ul class="md-list">${block.replace(/\n/g, '')}</ul>`
-  })
+  // 包裹有序与无序列表
+  md = md.replace(/((?:<li class="md-ol-item">[\s\S]*?<\/li>\n?)+)/g, (block) => `<ol class="md-ol">${block.replace(/\n/g, '')}</ol>`)
+  md = md.replace(/((?:<li class="md-(?:list|task)-item">[\s\S]*?<\/li>\n?)+)/g, (block) => `<ul class="md-list">${block.replace(/\n/g, '')}</ul>`)
 
   // 段落
   md = md.replace(/\n\n/g, '<div class="md-gap"></div>')
   md = md.replace(/\n/g, '<br />')
 
-  // 还原代码块
+  // 还原表格与代码块
+  tables.forEach((tbl, idx) => {
+    md = md.replace(escapeHtml(`<!--TABLE_${idx}-->`), () => tbl)
+  })
   codeBlocks.forEach((block, idx) => {
     md = md.replace(escapeHtml(`<!--CODEBLOCK_${idx}-->`), () => block)
   })
@@ -1090,9 +1224,21 @@ function renderMarkdown(src) {
   return md
 }
 
-const renderedMarkdown = computed(() => (textMode.value === 'markdown' ? renderMarkdown(text.value) : ''))
+const renderedMarkdown = computed(() => (textMode.value === 'markdown' || textMode.value === 'split' ? renderMarkdown(currentText.value) : ''))
 
 function onMarkdownClick(event) {
+  const copyBtn = event.target?.closest?.('button.md-code-copy')
+  if (copyBtn) {
+    event.stopPropagation()
+    const code = copyBtn.closest('.md-code-block')?.querySelector('pre code')?.textContent || ''
+    copyText(code).then((ok) => {
+      if (ok) {
+        copyBtn.textContent = '已复制'
+        setTimeout(() => { copyBtn.textContent = '复制' }, 1500)
+      }
+    })
+    return
+  }
   const anchor = event.target?.closest?.('a.md-link')
   if (!anchor) return
   event.preventDefault()
@@ -1166,15 +1312,40 @@ async function loadPreview() {
     url.value = previewUrl
     if (kind.value === 'text') {
       textController = new AbortController()
-      const resp = await fetch(previewUrl, { signal: textController.signal })
-      const bytes = await readTextPreview(resp)
-      requestLease.dispose()
-      if (seq !== loadSeq) return
-      const decoded = decodeText(bytes)
-      text.value = decoded.text
-      encoding.value = decoded.encoding
-      editContent.value = text.value
-      textMode.value = isMarkdownFile.value ? 'markdown' : 'preview'
+      textStreamed.value = false
+      textLoadedBytes.value = 0
+      textTotalBytes.value = Number(file.size || 0)
+      textHasMore.value = false
+      textStreamUrl = previewUrl
+      const isLargeText = Number(file.size || 0) > MAX_TEXT_PREVIEW_BYTES
+      if (isLargeText) {
+        const chunk = await readTextChunk(previewUrl, 0, TEXT_STREAM_CHUNK_BYTES, textController.signal)
+        if (seq !== loadSeq) return
+        const detected = detectTextEncoding(chunk.bytes)
+        encoding.value = detected.encoding
+        textStreamDecoder = new TextDecoder(detected.decoderLabel, { fatal: false })
+        const firstBytes = detected.bomOffset ? chunk.bytes.subarray(detected.bomOffset) : chunk.bytes
+        const hasMore = chunk.hasMore && chunk.rangeSupported
+        const decodedText = textStreamDecoder.decode(firstBytes, { stream: hasMore })
+        text.value = decodedText
+        editContent.value = decodedText
+        textStreamed.value = true
+        textLoadedBytes.value = chunk.bytes.byteLength
+        textTotalBytes.value = chunk.total || Number(file.size || 0)
+        textHasMore.value = hasMore
+        textMode.value = isMarkdownFile.value ? 'markdown' : 'preview'
+        if (!textHasMore.value) requestLease.dispose()
+      } else {
+        const resp = await fetch(previewUrl, { signal: textController.signal })
+        const bytes = await readTextPreview(resp)
+        requestLease.dispose()
+        if (seq !== loadSeq) return
+        const decoded = decodeText(bytes)
+        text.value = decoded.text
+        encoding.value = decoded.encoding
+        editContent.value = text.value
+        textMode.value = isMarkdownFile.value ? 'markdown' : 'preview'
+      }
     }
   } catch (e) {
     requestLease.dispose()
@@ -1185,12 +1356,39 @@ async function loadPreview() {
   }
 }
 
+async function loadMoreTextChunk() {
+  if (!textStreamed.value || !textHasMore.value || loadingMoreText.value || !textStreamUrl) return
+  loadingMoreText.value = true
+  try {
+    const chunk = await readTextChunk(textStreamUrl, textLoadedBytes.value, TEXT_STREAM_CHUNK_BYTES, textController?.signal)
+    const hasMore = chunk.hasMore && chunk.rangeSupported
+    if (!textStreamDecoder) textStreamDecoder = new TextDecoder(encoding.value === 'GBK' ? 'gbk' : 'utf-8', { fatal: false })
+    text.value += textStreamDecoder.decode(chunk.bytes, { stream: hasMore })
+    textLoadedBytes.value += chunk.bytes.byteLength
+    if (chunk.total) textTotalBytes.value = chunk.total
+    textHasMore.value = hasMore
+    if (!textHasMore.value) {
+      text.value += textStreamDecoder.decode()
+      contentLease?.dispose()
+    }
+  } catch (e) {
+    emit('toast', `加载后续内容失败：${String(e?.message || e)}`, 'error')
+  } finally {
+    loadingMoreText.value = false
+  }
+}
+
 watch(() => props.file, (f) => { if (f) activeFile.value = f })
 watch(() => [props.account.user_id, props.account.drive_id, activeFile.value.file_id], loadPreview)
 
 function onKey(e) {
   if (isImmersive.value && (e.ctrlKey || e.metaKey || e.altKey || e.target?.closest?.('input, textarea, select, button, [contenteditable="true"]'))) return
-  if (textMode.value === 'edit') return
+  if (kind.value === 'text' && (e.ctrlKey || e.metaKey) && (e.key === 's' || e.code === 'KeyS') && isModified.value) {
+    e.preventDefault()
+    doSaveText()
+    return
+  }
+  if (isEditingMode.value) return
   if (kind.value === 'image') {
     if (e.key === 'ArrowLeft') switchImage(-1)
     else if (e.key === 'ArrowRight') switchImage(1)
@@ -1216,9 +1414,9 @@ function onKey(e) {
 
 onMounted(() => {
   loadPreview()
-  pokeUI()
   stopCacheCleared = onEvent('cache:cleared', () => {
     cacheGeneration++
+    for (const entry of imageCache.values()) entry.bitmap?.removeAttribute?.('src')
     imageCache.clear()
     imageLoads.clear()
     cachedPixels = 0
@@ -1240,6 +1438,7 @@ onBeforeUnmount(() => {
   ++imgSeq
   cacheGeneration++
   imageLoads.clear()
+  for (const entry of imageCache.values()) entry.bitmap?.removeAttribute?.('src')
   imageCache.clear()
   imageLeases.dispose()
   clearTimeout(layerTimer)
@@ -1249,21 +1448,22 @@ onBeforeUnmount(() => {
   textController?.abort()
   contentLease?.dispose()
   window.removeEventListener('keydown', onKey)
+  clearTimeout(imgClickTimer)
   clearTimeout(idleTimer)
   clearWheel()
   stageRO?.disconnect()
   if (activeDragCleanup) activeDragCleanup()
-  // 音频播放器清理：保存进度、停表、释放 WebAudio、注销 MediaSession
+  // 音频播放器清理：保存进度、停表、无条件释放 WebAudio、注销 MediaSession
   if (kind.value === 'audio') {
     saveAudioCursor()
     try { audioEl.value?.pause(); audioEl.value?.removeAttribute('src'); audioEl.value?.load() } catch { /* 已卸载的媒体元素 */ }
-    clearInterval(audioSaveTimer)
-    audioSaveTimer = null
     clearAudioMediaSession()
-    try { audioCtx?.close() } catch { /* ignore */ }
-    audioCtx = null
-    audioGain = null
   }
+  clearInterval(audioSaveTimer)
+  audioSaveTimer = null
+  try { audioCtx?.close() } catch { /* ignore */ }
+  audioCtx = null
+  audioGain = null
   stopSlideshow()
 })
 
@@ -1289,7 +1489,26 @@ function stopSlideshow() {
   slideshowTimer = null
 }
 
-// 文本编码探测
+// 文本编码探测（同时提供流式分块所需的解码器标签与 BOM 偏移）
+function detectTextEncoding(u8) {
+  if (u8.length >= 3 && u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) {
+    return { encoding: 'UTF-8 (BOM)', decoderLabel: 'utf-8', bomOffset: 3 }
+  }
+  const sample = u8.length > 65536 ? u8.subarray(0, 65536) : u8
+  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(sample)
+  let replacements = 0
+  for (let i = 0; i < utf8.length; i++) {
+    if (utf8.charCodeAt(i) === 0xfffd) replacements++
+  }
+  if (replacements > utf8.length / 100) {
+    try {
+      new TextDecoder('gbk')
+      return { encoding: 'GBK', decoderLabel: 'gbk', bomOffset: 0 }
+    } catch { /* 回退 UTF-8 */ }
+  }
+  return { encoding: 'UTF-8', decoderLabel: 'utf-8', bomOffset: 0 }
+}
+
 function decodeText(u8) {
   if (u8.length >= 3 && u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) {
     return { text: new TextDecoder('utf-8').decode(u8.subarray(3)), encoding: 'UTF-8 (BOM)' }
@@ -1312,7 +1531,7 @@ function decodeText(u8) {
 
 <template>
   <Modal
-    :dialog-class="'preview-modal' + (isImmersive ? ' immersive' : '')"
+    :dialog-class="'preview-modal' + (isImmersive ? ' immersive' : '') + (isReaderKind ? ' reader-immersive' : '') + (isReaderKind && !effectiveReaderChrome ? ' reader-chrome-hidden' : '')"
     :hide-head="isImmersive"
     :focus-dialog="isImmersive"
     :window-controls="true"
@@ -1320,6 +1539,8 @@ function decodeText(u8) {
     @close="handleCloseRequest"
     body-class="preview-body"
   >
+    <!-- 顶部极薄隐形拖拽热区（沉浸模式下隐藏顶栏时仍支持拖动窗口） -->
+    <div v-if="(isReaderKind && !effectiveReaderChrome) || (kind === 'image' && uiHidden)" class="pv-reader-drag-strip" aria-hidden="true"></div>
     <!-- 自定义高级弹窗头部（图片/音频为沉浸式浮层，不使用实体头栏） -->
     <template #head>
       <div v-if="kind !== 'image' && kind !== 'audio'" class="pv-head-custom">
@@ -1337,6 +1558,7 @@ function decodeText(u8) {
               <span class="pv-head-sep">·</span>
               <span class="pv-head-pill">{{ langMeta }}</span>
               <span class="pv-head-pill">{{ encoding }}</span>
+              <span v-if="textStreamed" class="pv-head-pill">流式分段只读</span>
             </template>
           </div>
         </div>
@@ -1344,8 +1566,8 @@ function decodeText(u8) {
       </div>
     </template>
 
-    <!-- 顶部悬浮工具条（仅文本） -->
-    <div v-if="kind === 'text'" class="pv-toolbar">
+    <!-- 顶部悬浮工具条（仅文本，阅读态默认隐藏，点击正文切换显隐） -->
+    <div v-if="kind === 'text'" class="pv-toolbar" :class="{ hidden: !effectiveReaderChrome }">
       <!-- 文本与代码专业工具 -->
       <template v-if="kind === 'text'">
         <!-- 模式切换分段按钮 -->
@@ -1356,18 +1578,30 @@ function decodeText(u8) {
             :class="{ active: textMode === 'markdown' }"
             @click="textMode = 'markdown'"
           >
-            <UiIcon name="info" :size="12" /> Markdown 渲染
+            <UiIcon name="info" :size="12" /> 阅读渲染
           </button>
           <button
             class="pv-seg-btn"
             :class="{ active: textMode === 'preview' }"
             @click="textMode = 'preview'"
           >
-            <UiIcon name="play" :size="12" /> 代码预览
+            <UiIcon name="play" :size="12" /> 源码预览
+          </button>
+          <button
+            v-if="isMarkdownFile"
+            class="pv-seg-btn"
+            :class="{ active: textMode === 'split' }"
+            :disabled="!canEditText"
+            :title="canEditText ? '左编右看双栏写作' : (textStreamed ? '大文件流式预览不支持在线编辑' : '当前网盘不支持上传保存')"
+            @click="textMode = 'split'"
+          >
+            <UiIcon name="columns" :size="12" /> 分屏写作
           </button>
           <button
             class="pv-seg-btn"
             :class="{ active: textMode === 'edit' }"
+            :disabled="!canEditText"
+            :title="canEditText ? '在线编辑并支持 Ctrl+S 云端保存' : (textStreamed ? '大文件流式预览不支持在线编辑' : '当前网盘不支持上传保存')"
             @click="textMode = 'edit'"
           >
             <UiIcon name="pencil" :size="12" /> 在线编辑
@@ -1388,23 +1622,22 @@ function decodeText(u8) {
           v-if="textMode !== 'markdown'"
           class="tbtn xs"
           :class="{ active: wordWrap }"
-          :title="wordWrap ? '当前：自动折行（点击切换为单行连续横向滚动）' : '当前：单行连续横向滚动（点击切换为自动折行）'"
+          :title="wordWrap ? '当前：自动折行（已自动隐藏行号避免错位）' : '当前：单行连续横向滚动（点击切换为自动折行）'"
           @click="wordWrap = !wordWrap"
         >
           <UiIcon name="list" :size="12" />
-          <span>自动换行: {{ wordWrap ? '已开启' : '已关闭' }}</span>
+          <span>自动换行: {{ wordWrap ? '开' : '关' }}</span>
         </button>
 
-        <!-- 字号调节 -->
-        <div v-if="textMode !== 'markdown'" class="pv-font-size-group">
+        <!-- 字号调节（阅读/Markdown/代码全模式均可用） -->
+        <div class="pv-font-size-group">
           <button class="tbtn xs icon" title="减小字号" :disabled="fontSize <= 11" @click="fontSize = Math.max(11, fontSize - 1)">A-</button>
           <span class="pv-fs-val">{{ fontSize }}px</span>
-          <button class="tbtn xs icon" title="加大字号" :disabled="fontSize >= 18" @click="fontSize = Math.min(18, fontSize + 1)">A+</button>
+          <button class="tbtn xs icon" title="加大字号" :disabled="fontSize >= 22" @click="fontSize = Math.min(22, fontSize + 1)">A+</button>
         </div>
 
         <!-- 查找搜索按钮 -->
         <button
-          v-if="textMode !== 'markdown'"
           class="tbtn xs"
           :class="{ active: showSearch }"
           ref="searchToggleEl"
@@ -1414,20 +1647,20 @@ function decodeText(u8) {
           <UiIcon name="search" :size="12" /> 查找
         </button>
 
-        <!-- 保存按钮 (编辑模式下) -->
-        <div v-if="textMode === 'edit'" class="pv-edit-actions">
+        <!-- 保存按钮（有修改时无论当前在哪个模式均可保存） -->
+        <div v-if="isEditingMode || isModified" class="pv-edit-actions">
           <span v-if="isModified" class="pv-modified-hint"><span class="pulse-dot"></span>已修改</span>
-          <button class="btn primary sm" :disabled="!isModified || saving" title="保存修改并上传 (Ctrl+S)" @click="doSaveText">
+          <button class="btn primary sm" :disabled="!isModified || saving || !canEditText" title="保存修改并上传 (Ctrl+S)" @click="doSaveText">
             <span v-if="saving" class="spin spin-on-primary"></span>
             <UiIcon v-else name="check" :size="13" />
-            <span>{{ saving ? '保存上传中…' : '保存修改 (Ctrl+S)' }}</span>
+            <span>{{ saving ? '保存上传中…' : '保存 (Ctrl+S)' }}</span>
           </button>
         </div>
       </template>
     </div>
 
-    <!-- 文本查找浮层 -->
-    <div v-if="kind === 'text' && showSearch && textMode !== 'markdown'" class="pv-search-bar">
+    <!-- 文本查找与替换浮层 -->
+    <div v-if="kind === 'text' && showSearch" class="pv-search-bar">
       <UiIcon name="search" :size="14" style="color:var(--color-primary)" />
       <input
         ref="searchInputEl"
@@ -1437,15 +1670,24 @@ function decodeText(u8) {
         @keydown.esc.stop="toggleSearch"
         @keydown.enter.prevent.stop="stepSearch($event.shiftKey ? -1 : 1)"
       />
-      <span class="pv-search-count" role="status">{{ matchCount ? (textMode === 'preview' ? `${searchIndex + 1} / ${matchCount} 个匹配` : `${matchCount} 个匹配`) : (searchKw.trim() ? '无匹配' : '') }}</span>
-      <template v-if="textMode === 'preview'">
-        <button type="button" class="btn-circle sm" title="上一处 (Shift+Enter)" aria-label="上一处匹配" :disabled="!matchCount" @click="stepSearch(-1)"><UiIcon name="chevron-up" :size="13" /></button>
-        <button type="button" class="btn-circle sm" title="下一处 (Enter)" aria-label="下一处匹配" :disabled="!matchCount" @click="stepSearch(1)"><UiIcon name="chevron-down" :size="13" /></button>
+      <template v-if="isEditingMode">
+        <input
+          v-model="replaceKw"
+          class="pv-search-input pv-replace-input"
+          placeholder="替换为…"
+          @keydown.esc.stop="toggleSearch"
+          @keydown.enter.prevent.stop="replaceCurrentMatch"
+        />
+        <button type="button" class="btn sm" :disabled="!matchCount" @click="replaceCurrentMatch">替换</button>
+        <button type="button" class="btn sm" :disabled="!matchCount" @click="replaceAllMatches">全部替换</button>
       </template>
+      <span class="pv-search-count" role="status">{{ matchCount ? `${searchIndex + 1} / ${matchCount} 个匹配` : (searchKw.trim() ? '无匹配' : '') }}</span>
+      <button type="button" class="btn-circle sm" title="上一处 (Shift+Enter)" aria-label="上一处匹配" :disabled="!matchCount" @click="stepSearch(-1)"><UiIcon name="chevron-up" :size="13" /></button>
+      <button type="button" class="btn-circle sm" title="下一处 (Enter)" aria-label="下一处匹配" :disabled="!matchCount" @click="stepSearch(1)"><UiIcon name="chevron-down" :size="13" /></button>
       <button class="btn-circle sm" title="关闭查找" @click="toggleSearch"><UiIcon name="close" :size="12" /></button>
     </div>
 
-    <header v-if="isImmersive" class="pv-topbar">
+    <header v-if="isImmersive" class="pv-topbar" :class="{ 'ui-hidden': kind === 'image' && uiHidden }">
       <div class="pv-topbar-meta">
         <UiIcon :name="kind === 'image' ? 'image' : 'audio'" :size="20" />
         <span class="pv-topbar-name" :title="displayedFile.name">{{ displayedFile.name }}</span>
@@ -1475,7 +1717,7 @@ function decodeText(u8) {
     </div>
 
     <template v-else>
-      <!-- 1. 图片画廊（沉浸式舞台） -->
+      <!-- 1. 图片画廊（沉浸式舞台，默认隐藏工具栏，点击画布切换） -->
       <div
         v-if="kind === 'image'"
         ref="stageEl"
@@ -1483,7 +1725,6 @@ function decodeText(u8) {
         :class="{ 'ui-hidden': uiHidden, grabbing: isDragging, 'direct-transform': directTransform }"
         @wheel="onWheel"
         @pointerdown="onPointerDown"
-        @pointermove="pokeUI"
         @dblclick="onDblClick"
       >
         <div
@@ -1555,7 +1796,7 @@ function decodeText(u8) {
             <div class="pv-audio-track" :class="{ gliding: audioGliding }">
               <div class="pv-audio-buffer" :style="{ transform: `scaleX(${audioBufferProgress})` }"></div>
               <div class="pv-audio-fill" :style="{ transform: `scaleX(${audioProgress})` }"></div>
-              <span class="pv-audio-thumb" :style="{ left: `${audioProgress * 100}%` }"></span>
+              <div class="pv-audio-thumb-track" :style="{ transform: `translateX(${audioProgress * 100}%)` }"><span class="pv-audio-thumb"></span></div>
             </div>
             <input type="range" min="0" :max="audioDur" step="0.1" :value="audioDisplayPos" :disabled="!audioDur" aria-label="播放进度" :aria-valuetext="`${fmtClock(audioDisplayPos)} / ${fmtClock(audioDur)}`" @pointerdown="audioSeekDragging = true" @pointerup="onAudioSeekCommit" @pointercancel="cancelAudioSeek" @change="onAudioSeekCommit" @blur="cancelAudioSeek" @input="onAudioSeekInput" />
           </div>
@@ -1630,20 +1871,54 @@ function decodeText(u8) {
 
       <ArchivePreview v-else-if="kind === 'archive'" :key="account.user_id + '/' + account.drive_id + '/' + activeFile.file_id" :account="account" :file="activeFile" @toast="(msg, type) => emit('toast', msg, type)" />
 
-      <!-- 4. 文本/代码/Markdown 专业展示区 -->
-      <div v-else class="pv-text-container">
-        <!-- Markdown 渲染视图 -->
+      <!-- 4. 文本/代码/Markdown 专业阅读与写作区 -->
+      <div v-else class="pv-text-container" :class="{ 'chrome-hidden': !effectiveReaderChrome, 'search-open': showSearch }" @pointerdown="onReaderPointerDown" @click="onReaderStageClick">
+        <!-- Markdown 纯阅读渲染视图 -->
         <div
           v-if="textMode === 'markdown'"
           class="pv-markdown-view"
-          v-html="renderedMarkdown"
+          :style="{ fontSize: (fontSize + 1) + 'px' }"
           @click="onMarkdownClick"
-        ></div>
+        >
+          <div v-html="renderedMarkdown"></div>
+          <div v-if="textStreamed && textHasMore" class="pv-stream-more">
+            <span>已分段加载 {{ formatBytes(textLoadedBytes) }} / {{ formatBytes(textTotalBytes) }}</span>
+            <button type="button" class="btn sm primary" :disabled="loadingMoreText" @click.stop="loadMoreTextChunk">{{ loadingMoreText ? '加载中…' : '继续加载下一段 (+512 KB)' }}</button>
+          </div>
+        </div>
+
+        <!-- Markdown 双栏分屏写作视图 -->
+        <div v-else-if="textMode === 'split'" class="pv-split-box">
+          <div class="pv-code-box pv-split-editor">
+            <div v-if="effectiveLineNumbers" ref="gutterEl" class="pv-gutter" :style="{ fontSize: fontSize + 'px' }">
+              <div v-for="(numbers, index) in lineNumbers" :key="index" class="pv-gutter-line" aria-hidden="true">{{ numbers }}</div>
+            </div>
+            <textarea
+              ref="editorEl"
+              v-model="editContent"
+              class="pv-editor-textarea"
+              :class="{ wrap: wordWrap }"
+              :style="{ fontSize: fontSize + 'px' }"
+              spellcheck="false"
+              @scroll="onContentScroll"
+              @click="updateCursorPos"
+              @keyup="updateCursorPos"
+              @keydown="onEditorKeyDown"
+            ></textarea>
+          </div>
+          <div
+            ref="mdPreviewEl"
+            class="pv-markdown-view pv-split-preview"
+            :style="{ fontSize: (fontSize + 1) + 'px' }"
+            v-html="renderedMarkdown"
+            @click="onMarkdownClick"
+          ></div>
+        </div>
 
         <!-- 代码预览与编辑器双轨容器 -->
         <div v-else class="pv-code-box">
-          <!-- 智能同步行号槽 -->
-          <div v-if="showLineNumbers" ref="gutterEl" class="pv-gutter" :style="{ fontSize: fontSize + 'px' }">
+          <!-- 智能同步行号槽（自动折行时隐藏以防错位） -->
+          <div v-if="effectiveLineNumbers" ref="gutterEl" class="pv-gutter" :style="{ fontSize: fontSize + 'px' }">
             <div v-for="(numbers, index) in lineNumbers" :key="index" class="pv-gutter-line" aria-hidden="true">{{ numbers }}</div>
           </div>
 
@@ -1672,16 +1947,20 @@ function decodeText(u8) {
             @scroll="onContentScroll"
           >
             <div class="pv-code-text" :style="{ minHeight: textLineCount * 24 + 'px' }"><template v-if="highlightedBlocks.length"><div v-for="(block, blockIndex) in highlightedBlocks" :key="blockIndex"><template v-for="part in block.parts" :key="part.index">{{ part.before }}<mark class="pv-search-hit" :class="{ current: part.index === searchIndex }">{{ part.hit }}</mark></template>{{ block.tail }}</div></template><template v-else><div v-for="(block, index) in textBlocks" :key="index">{{ block }}</div></template></div>
+            <div v-if="textStreamed && textHasMore" class="pv-stream-more">
+              <span>已分段加载 {{ formatBytes(textLoadedBytes) }} / {{ formatBytes(textTotalBytes) }}</span>
+              <button type="button" class="btn sm primary" :disabled="loadingMoreText" @click.stop="loadMoreTextChunk">{{ loadingMoreText ? '加载中…' : '继续加载下一段 (+512 KB)' }}</button>
+            </div>
           </div>
         </div>
 
-        <!-- 文本视图底部状态栏 (类似 VS Code / Sublime 的专业质感) -->
-        <footer class="pv-statusbar">
+        <!-- 文本视图底部状态栏（阅读沉浸模式随工具栏同步显隐） -->
+        <footer class="pv-statusbar" :class="{ hidden: !effectiveReaderChrome }">
           <div class="pv-sb-section">
             <span class="pv-sb-item"><UiIcon name="list" :size="12" />{{ textLineCount }} 行</span>
             <span class="pv-sb-item">{{ charCount }} 字符</span>
             <span class="pv-sb-item">{{ formatBytes(activeFile.size) }}</span>
-            <span v-if="textMode === 'edit'" class="pv-sb-item pv-sb-pos">Ln {{ cursorPos.line }}, Col {{ cursorPos.col }}</span>
+            <span v-if="isEditingMode" class="pv-sb-item pv-sb-pos">Ln {{ cursorPos.line }}, Col {{ cursorPos.col }}</span>
           </div>
           <div class="pv-sb-spacer"></div>
           <div class="pv-sb-section">
@@ -1790,18 +2069,49 @@ function decodeText(u8) {
   font-size: 11px;
 }
 
+/* 阅读器沉浸式壳：顶部状态栏与工具条采用 GPU 合成层悬浮显隐，默认隐藏释放 100% 阅读画布 */
+:global(.modal.preview-modal.reader-immersive) {
+  position: relative;
+}
+:global(.modal.preview-modal.reader-immersive .modal-head) {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 12;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+:global(.modal.preview-modal.reader-immersive.reader-chrome-hidden .modal-head) {
+  opacity: 0; transform: translateY(-100%); pointer-events: none;
+}
+:global(.modal.preview-modal.reader-immersive .preview-body) {
+  position: relative; height: 100%;
+}
+:global(.modal.preview-modal.reader-immersive:not(.reader-chrome-hidden) .document-toolbar),
+:global(.modal.preview-modal.reader-immersive:not(.reader-chrome-hidden) .pptx-toolbar),
+:global(.modal.preview-modal.reader-immersive:not(.reader-chrome-hidden) .spreadsheet-toolbar) {
+  top: 32px;
+}
+.pv-reader-drag-strip {
+  position: absolute; top: 0; left: 0; right: 0; height: 10px; z-index: 15;
+  --wails-draggable: drag;
+}
 .pv-toolbar {
+  position: absolute; top: 32px; left: 0; right: 0; z-index: 11;
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 46px;
-  padding: 7px 14px;
-  background: var(--bg-surface);
+  min-height: 44px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border-light);
   flex-shrink: 0;
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: thin;
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+.pv-toolbar.hidden {
+  opacity: 0; transform: translateY(-150%); pointer-events: none;
 }
 .pv-toolbar > * { flex: 0 0 auto; }
 .pv-sep { width: 1px; height: 18px; background: var(--border-light); margin: 0 4px; }
@@ -1865,14 +2175,17 @@ function decodeText(u8) {
 
 /* 文本查找栏 */
 .pv-search-bar {
+  position: absolute; top: 76px; left: 0; right: 0; z-index: 10;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 7px 18px;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border-light);
-  animation: modal-fade-enter 160ms var(--motion-ease);
+  box-shadow: var(--shadow-sm);
 }
+.pv-replace-input { max-width: 200px; }
 .pv-search-input {
   flex: 1;
   max-width: 360px;
@@ -1894,15 +2207,37 @@ function decodeText(u8) {
 }
 .pv-search-hit.current { background: var(--color-warning); color: var(--bg-base); }
 
-/* 文本与代码主区容器 */
+/* 文本与代码主区容器（默认沉浸占满全屏，工具条显示时自动留出安全顶距） */
 .pv-text-container {
   flex: 1;
   min-height: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0;
-  padding: 12px 14px 14px;
+  padding: 84px 14px 36px;
   background: var(--bg-base);
+  transition: padding var(--motion-normal) var(--motion-ease);
+}
+.pv-text-container.chrome-hidden {
+  padding: 12px 14px 12px;
+}
+.pv-text-container.search-open {
+  padding-top: 128px;
+}
+.pv-split-box {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.pv-split-editor { border-radius: var(--radius-sm); border-bottom: 1px solid var(--border-light); }
+.pv-split-preview { max-width: none; padding: 20px 26px 36px; }
+.pv-stream-more {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 16px; margin-top: 12px; border-top: 1px solid var(--border-light);
+  font-size: 12.5px; color: var(--text-secondary);
 }
 
 .pv-code-box {
@@ -2043,24 +2378,39 @@ function decodeText(u8) {
 :deep(.md-list-item) { margin-left: 22px; list-style: disc; margin-bottom: 5px; }
 :deep(.md-task-item) { list-style: none; display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
 :deep(.md-task-box) { width: 15px; height: 15px; border: 1.5px solid var(--control-border); border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
-:deep(.md-task-box.checked) { background: var(--color-primary); border-color: var(--color-primary); color: #fff; }
+:deep(.md-task-box.checked) { background: var(--color-primary); border-color: var(--color-primary); color: var(--text-on-primary); }
+:deep(.md-ol) { margin: 8px 0; padding-left: 24px; }
+:deep(.md-ol-item) { list-style: decimal; margin-bottom: 5px; }
+:deep(.md-table-wrap) { margin: 14px 0; overflow-x: auto; border: 1px solid var(--border-light); border-radius: var(--radius-sm); }
+:deep(.md-table) { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+:deep(.md-table th), :deep(.md-table td) { padding: 8px 12px; border-bottom: 1px solid var(--border-lighter); border-right: 1px solid var(--border-lighter); text-align: left; }
+:deep(.md-table th) { background: var(--bg-subtle); font-weight: 600; color: var(--text-primary); }
+:deep(.md-table tr:last-child td) { border-bottom: 0; }
+:deep(.md-table th:last-child), :deep(.md-table td:last-child) { border-right: 0; }
+:deep(.md-img) { max-width: 100%; height: auto; border-radius: var(--radius-sm); margin: 10px 0; display: block; }
+:deep(.md-code-copy) { border: 1px solid var(--control-border); background: var(--bg-surface); color: var(--text-secondary); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+:deep(.md-code-copy:hover) { color: var(--text-primary); border-color: var(--border-focus); }
 :deep(.md-gap) { height: 12px; }
 
-/* 底部状态栏 (Status bar) */
+/* 底部状态栏 (Status bar，随阅读 Chrome 同步平滑收起) */
 .pv-statusbar {
+  position: absolute; left: 14px; right: 14px; bottom: 8px; z-index: 10;
   display: flex;
   align-items: center;
   height: 28px;
   padding: 0 14px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-light);
-  border-top: 0;
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
   font-size: 12px;
   color: var(--text-tertiary);
   user-select: none;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+.pv-statusbar.hidden {
+  opacity: 0; transform: translateY(120%); pointer-events: none;
 }
 .pv-sb-section { display: flex; align-items: center; gap: 14px; }
 .pv-sb-item { display: inline-flex; align-items: center; gap: 4px; }
@@ -2072,7 +2422,7 @@ function decodeText(u8) {
   .pv-head-sub { overflow: hidden; text-overflow: ellipsis; }
   .pv-toolbar { padding: 6px 10px; }
   .pv-search-bar { padding: 7px 10px; }
-  .pv-text-container { padding: 8px; }
+  .pv-text-container { padding-inline: 8px; }
   .pv-code-view, .pv-editor-textarea { padding: 10px 12px; }
   .pv-markdown-view { padding: 20px 22px 36px; }
   .pv-statusbar { padding: 0 10px; }
@@ -2212,8 +2562,7 @@ function decodeText(u8) {
 }
 .pv-filmstrip::-webkit-scrollbar { display: none; }
 
-/* 控件自动隐藏 */
-.pv-stage.ui-hidden { cursor: none; }
+/* 控件自动隐藏（保留可见指针以便随时点击呼出顶栏/关闭按钮） */
 .pv-stage.ui-hidden .pv-ctl,
 .pv-stage.ui-hidden .pv-edge,
 .pv-stage.ui-hidden .pv-topbar,
@@ -2281,14 +2630,18 @@ function decodeText(u8) {
   position: absolute; inset: 0; transform-origin: left; border-radius: 999px;
   background: var(--pv-media-active);
 }
+.pv-topbar.ui-hidden { opacity: 0; transform: translateY(-100%); pointer-events: none; }
+.pv-audio-thumb-track {
+  position: absolute; inset: 0; pointer-events: none;
+}
 .pv-audio-thumb {
-  position: absolute; top: 50%; translate: -50% -50%;
+  position: absolute; top: 50%; left: 0; translate: -50% -50%;
   width: 12px; height: 12px; border-radius: 50%; background: var(--pv-media-active-fg);
   box-shadow: 0 1px 6px rgba(0, 0, 0, .5);
   opacity: 0; transition: opacity .15s ease, scale .15s var(--motion-spring);
 }
 .pv-audio-track.gliding .pv-audio-fill { transition: transform 180ms linear; }
-.pv-audio-track.gliding .pv-audio-thumb { transition: left 180ms linear, opacity .15s ease; }
+.pv-audio-track.gliding .pv-audio-thumb-track { transition: transform 180ms linear; }
 @media (prefers-reduced-motion: reduce) {
   .pv-audio-track.gliding .pv-audio-fill, .pv-audio-track.gliding .pv-audio-thumb { transition: none; }
   .pv-audio-pop, .pv-audio-eq i { animation: none; }
@@ -2423,7 +2776,7 @@ function decodeText(u8) {
 .pv-audio-dock { width: min(800px, calc(100% - 64px)); bottom: 32px; padding: 16px 24px; border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); backdrop-filter: none; }
 .pv-abtn { border: 0; background: transparent; border-radius: var(--radius-sm); }
 .pv-abtn.active { background: var(--listselectbg); color: var(--color-primary); }
-.pv-abtn-main { width: 44px; height: 44px; border-radius: 50%; box-shadow: none; background: var(--color-primary); color: #fff; }
+.pv-abtn-main { width: 44px; height: 44px; border-radius: 50%; box-shadow: none; background: var(--color-primary); color: var(--text-on-primary); }
 .pv-audio-controls { margin-top: 8px; }
 .pv-audio-group { gap: 8px; }
 .pv-audio-pop { max-height: min(45vh, 320px); border-radius: var(--radius-md); backdrop-filter: none; }

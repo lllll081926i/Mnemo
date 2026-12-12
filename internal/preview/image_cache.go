@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -23,22 +24,30 @@ const imageCacheTTL = 7 * 24 * time.Hour
 const imageCacheCleanupInterval = time.Hour
 
 type ImageCache struct {
-	dir      string
-	client   *http.Client
-	group    singleflight.Group
-	mu       sync.Mutex
-	maxBytes int64
-	stop     chan struct{}
-	stopOnce sync.Once
+	dir          string
+	client       *http.Client
+	group        singleflight.Group
+	mu           sync.Mutex
+	maxBytes     int64
+	totalBytes   atomic.Int64
+	pruneRunning atomic.Bool
+	stop         chan struct{}
+	stopOnce     sync.Once
 }
 
 func NewImageCache(dir string) (*ImageCache, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	transport := &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	}
 	cache := &ImageCache{
 		dir:      dir,
-		client:   &http.Client{Timeout: 90 * time.Second, Transport: &http.Transport{Proxy: nil}},
+		client:   &http.Client{Timeout: 90 * time.Second, Transport: transport},
 		maxBytes: ImageCacheMaxBytes,
 		stop:     make(chan struct{}),
 	}
@@ -118,7 +127,10 @@ func (c *ImageCache) Fetch(ctx context.Context, key, source string) (string, err
 			return "", err
 		}
 		defer os.Remove(temporary.Name())
-		count, copyErr := io.Copy(temporary, io.LimitReader(response.Body, imageCacheMaxFileBytes+1))
+		var sniff [512]byte
+		sniffLen := 0
+		tee := &headerSniffWriter{dst: temporary, buf: sniff[:], n: &sniffLen}
+		count, copyErr := copyWithPool(tee, io.LimitReader(response.Body, imageCacheMaxFileBytes+1))
 		closeErr := temporary.Close()
 		if copyErr != nil {
 			return "", copyErr
@@ -129,30 +141,46 @@ func (c *ImageCache) Fetch(ctx context.Context, key, source string) (string, err
 		if count == 0 || count > imageCacheMaxFileBytes {
 			return "", fmt.Errorf("图片大小超出缓存范围")
 		}
-		content, err := os.Open(temporary.Name())
-		if err != nil {
-			return "", err
-		}
-		header := make([]byte, 512)
-		read, readErr := content.Read(header)
-		_ = content.Close()
-		if readErr != nil && readErr != io.EOF {
-			return "", readErr
-		}
-		if contentType := http.DetectContentType(header[:read]); contentType == "text/html; charset=utf-8" || contentType == "text/plain; charset=utf-8" {
+		if contentType := http.DetectContentType(sniff[:sniffLen]); contentType == "text/html; charset=utf-8" || contentType == "text/plain; charset=utf-8" {
 			return "", fmt.Errorf("预览地址未返回图片")
 		}
 		path := c.path(key)
 		if err := os.Rename(temporary.Name(), path); err != nil {
 			return "", err
 		}
-		c.prune()
+		if c.totalBytes.Add(count) > c.maxBytes {
+			c.prune()
+		}
 		return path, nil
 	})
 	if err != nil {
 		return "", err
 	}
 	return result.(string), nil
+}
+
+type headerSniffWriter struct {
+	dst io.Writer
+	buf []byte
+	n   *int
+}
+
+func (w *headerSniffWriter) Write(p []byte) (int, error) {
+	if *w.n < len(w.buf) {
+		copied := copy(w.buf[*w.n:], p)
+		*w.n += copied
+	}
+	return w.dst.Write(p)
+}
+
+func (c *ImageCache) pruneAsync() {
+	if !c.pruneRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.pruneRunning.Store(false)
+		c.prune()
+	}()
 }
 
 func (c *ImageCache) prune() {
@@ -193,6 +221,7 @@ func (c *ImageCache) prune() {
 		total += info.Size()
 	}
 	if total <= c.maxBytes {
+		c.totalBytes.Store(total)
 		return
 	}
 	sort.Slice(files, func(first, second int) bool { return files[first].used.Before(files[second].used) })
@@ -204,4 +233,5 @@ func (c *ImageCache) prune() {
 			total -= file.size
 		}
 	}
+	c.totalBytes.Store(total)
 }

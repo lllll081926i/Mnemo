@@ -43,24 +43,28 @@ func NewRequest(ctx context.Context, method, address string, opts Options) (*htt
 	return request, nil
 }
 
+var sharedDownloadBaseTransport = &http.Transport{
+	Proxy: proxyFunc(),
+	DialContext: (&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	ResponseHeaderTimeout: 60 * time.Second,
+	TLSHandshakeTimeout:   30 * time.Second,
+	MaxIdleConns:          128,
+	MaxIdleConnsPerHost:   32,
+	IdleConnTimeout:       90 * time.Second,
+	ReadBufferSize:        64 << 10,
+	WriteBufferSize:       64 << 10,
+	ForceAttemptHTTP2:     true,
+	DisableCompression:    true,
+}
+
 func NewHTTPClient(opts Options) *http.Client {
 	opts.Normalize()
 	return &http.Client{
 		CheckRedirect: netx.SafeCheckRedirect,
-		Transport: &downloadTransport{idleTimeout: opts.ReadIdleTimeout, base: &http.Transport{
-			Proxy: proxyFunc(),
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ResponseHeaderTimeout: 60 * time.Second,
-			TLSHandshakeTimeout:   30 * time.Second,
-			MaxIdleConns:          64,
-			MaxIdleConnsPerHost:   32,
-			IdleConnTimeout:       90 * time.Second,
-			ForceAttemptHTTP2:     true,
-			DisableCompression:    true,
-		}},
+		Transport:     &downloadTransport{idleTimeout: opts.ReadIdleTimeout, base: sharedDownloadBaseTransport},
 	}
 }
 
@@ -179,6 +183,8 @@ type idleBody struct {
 	cancel     context.CancelCauseFunc
 	timeout    time.Duration
 	mu         sync.Mutex
+	timer      *time.Timer
+	timerGen   uint64
 	generation uint64
 	reading    bool
 }
@@ -186,20 +192,27 @@ type idleBody struct {
 func (body *idleBody) Read(buffer []byte) (int, error) {
 	body.mu.Lock()
 	body.generation++
-	generation := body.generation
+	body.timerGen = body.generation
 	body.reading = true
+	if body.timer == nil {
+		body.timer = time.AfterFunc(body.timeout, func() {
+			body.mu.Lock()
+			defer body.mu.Unlock()
+			if body.reading && body.generation == body.timerGen {
+				body.cancel(ErrReadIdleTimeout)
+			}
+		})
+	} else {
+		body.timer.Reset(body.timeout)
+	}
 	body.mu.Unlock()
-	timer := time.AfterFunc(body.timeout, func() {
-		body.mu.Lock()
-		defer body.mu.Unlock()
-		if body.reading && body.generation == generation {
-			body.cancel(ErrReadIdleTimeout)
-		}
-	})
 	count, err := body.body.Read(buffer)
 	body.mu.Lock()
 	body.reading = false
-	timer.Stop()
+	body.generation++
+	if body.timer != nil {
+		body.timer.Stop()
+	}
 	body.mu.Unlock()
 	if errors.Is(context.Cause(body.ctx), ErrReadIdleTimeout) {
 		err = ErrReadIdleTimeout
@@ -208,6 +221,13 @@ func (body *idleBody) Read(buffer []byte) (int, error) {
 }
 
 func (body *idleBody) Close() error {
+	body.mu.Lock()
+	body.reading = false
+	body.generation++
+	if body.timer != nil {
+		body.timer.Stop()
+	}
+	body.mu.Unlock()
 	body.cancel(nil)
 	return body.body.Close()
 }

@@ -1,8 +1,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import UiSelect from './UiSelect.vue'
+import { useReaderChrome, shouldToggleReaderChrome } from '../player/reader-chrome'
 
 const props = defineProps({ bytes: Object, file: Object })
+const readerChrome = useReaderChrome()
+const chromeVisible = computed(() => !readerChrome || readerChrome.visible.value || loading.value || !!error.value)
 const loading = ref(true)
 const error = ref('')
 const workbook = shallowRef(null)
@@ -17,12 +20,25 @@ const ROW_HEIGHT = 28
 const OVERSCAN_ROWS = 12
 const COLUMN_WIDTH = 144
 const OVERSCAN_COLUMNS = 2
-const MAX_COLUMNS = 50
+const MAX_COLUMNS = 100
 let library = null
 let disposed = false
 let stageObserver = null
 let scrollFrame = null
 let sheetAnimation = null
+let pointerStart = null
+
+function onStagePointerDown(event) {
+  if (event.button === 0) pointerStart = { x: event.clientX, y: event.clientY }
+}
+function onStageClick(event) {
+  if (pointerStart && Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 6) {
+    pointerStart = null
+    return
+  }
+  pointerStart = null
+  if (readerChrome && shouldToggleReaderChrome(event)) readerChrome.toggle()
+}
 
 const sheetNames = computed(() => workbook.value?.SheetNames || [])
 const sheetOptions = computed(() => sheetNames.value.map(name => ({ value: name, label: name })))
@@ -122,8 +138,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="spreadsheet-viewer">
-    <div class="spreadsheet-toolbar"><strong>表格预览</strong>
+  <div class="spreadsheet-viewer" :class="{ 'chrome-hidden': !chromeVisible }">
+    <div class="spreadsheet-toolbar" :class="{ hidden: !chromeVisible }"><strong>表格预览</strong>
       <div v-if="sheetNames.length" class="spreadsheet-controls">
         <UiSelect :model-value="activeSheet" :options="sheetOptions" aria-label="工作表" @change="selectSheet" />
         <span aria-live="polite">共 {{ rowCount.toLocaleString() }} 行</span>
@@ -133,7 +149,7 @@ onBeforeUnmount(() => {
     <div v-else-if="error" class="spreadsheet-state" role="alert">{{ error }}</div>
     <p v-if="!loading && !error && range && range.e.c + 1 > MAX_COLUMNS" class="spreadsheet-note">为保持流畅，仅展示前 {{ MAX_COLUMNS }} 列</p>
     <div v-if="!loading && !error" class="spreadsheet-stage-shell">
-    <div ref="stage" class="spreadsheet-stage" role="region" aria-label="表格内容" tabindex="0" @scroll.passive="onScroll">
+    <div ref="stage" class="spreadsheet-stage" role="region" aria-label="表格内容" tabindex="0" @scroll.passive="onScroll" @pointerdown="onStagePointerDown" @click="onStageClick">
       <table :aria-label="activeSheet" :aria-rowcount="rowCount + 1" :aria-colcount="columnCount + 1" :style="{ width: `${columnCount * columnWidth + rowHeaderWidth}px`, '--row-header-width': `${rowHeaderWidth}px` }">
         <colgroup>
           <col :style="{ width: `${rowHeaderWidth}px` }" />
@@ -166,8 +182,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.spreadsheet-viewer { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.spreadsheet-toolbar { min-height: 48px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border-light); background: var(--bg-surface); }
+.spreadsheet-viewer { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.spreadsheet-toolbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 5;
+  min-height: 46px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--border-light); background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+.spreadsheet-toolbar.hidden { opacity: 0; transform: translateY(-100%); pointer-events: none; }
 .spreadsheet-toolbar strong { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .spreadsheet-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .spreadsheet-controls :deep(.uiselect) { min-width: 100px; max-width: 200px; }

@@ -6,7 +6,20 @@ import UiIcon from './UiIcon.vue'
 const props = defineProps({ accounts: Array, providers: Array, initialQuery: { type: String, default: '' } })
 const emit = defineEmits(['close', 'navigate'])
 const keyword = ref(props.initialQuery), results = shallowRef([]), errors = ref([]), busy = ref(false), remote = ref(false), stopped = ref(false)
+const filterKind = ref('all')
 const submittedQuery = ref(''), submittedRemote = ref(false)
+function highlightParts(name) {
+  const kw = submittedQuery.value
+  const str = String(name || '')
+  if (!kw) return [{ text: str, hit: false }]
+  const idx = str.toLowerCase().indexOf(kw.toLowerCase())
+  if (idx < 0) return [{ text: str, hit: false }]
+  return [
+    { text: str.slice(0, idx), hit: false },
+    { text: str.slice(idx, idx + kw.length), hit: true },
+    { text: str.slice(idx + kw.length), hit: false },
+  ]
+}
 const matchesSubmission = computed(() => keyword.value.trim() === submittedQuery.value && remote.value === submittedRemote.value)
 const submitDisabled = computed(() => !keyword.value.trim() || (busy.value && matchesSubmission.value))
 const accountStates = ref([])
@@ -36,10 +49,13 @@ watch(accountDisplay, accounts => {
   if (remaining.length !== accountStates.value.length) accountStates.value = remaining
 })
 const ordered = computed(() => {
+  const kind = filterKind.value
   const buckets = new Map()
   for (const result of results.value) {
     const key = accountKey(result.userId, result.driveId)
     if (!accountDisplay.value.has(key)) continue
+    if (kind === 'dir' && !result.file?.isDir) continue
+    if (kind === 'file' && result.file?.isDir) continue
     if (!buckets.has(key)) buckets.set(key, [])
     buckets.get(key).push(result)
   }
@@ -238,6 +254,11 @@ onBeforeUnmount(() => resultsObserver?.disconnect())
         </form>
         <div class="global-search-options">
           <label class="global-search-toggle"><input type="checkbox" v-model="remote" /><span>同时在线搜索</span></label>
+          <div class="global-search-kind-filters" role="group" aria-label="类型筛选">
+            <button type="button" class="btn sm" :class="{ primary: filterKind === 'all' }" @click="filterKind = 'all'; scrollTop = 0; if (resultsEl) resultsEl.scrollTop = 0">全部</button>
+            <button type="button" class="btn sm" :class="{ primary: filterKind === 'file' }" @click="filterKind = 'file'; scrollTop = 0; if (resultsEl) resultsEl.scrollTop = 0">文件</button>
+            <button type="button" class="btn sm" :class="{ primary: filterKind === 'dir' }" @click="filterKind = 'dir'; scrollTop = 0; if (resultsEl) resultsEl.scrollTop = 0">文件夹</button>
+          </div>
           <span v-if="!remote">仅搜索本机已缓存的文件</span>
         </div>
         <div v-if="busy" class="global-search-status" role="status"><span class="spin" aria-hidden="true"></span><span>正在搜索「{{ submittedQuery }}」…</span><button class="tbtn" type="button" @click="stop">停止</button></div>
@@ -254,7 +275,7 @@ onBeforeUnmount(() => resultsObserver?.disconnect())
           <div v-if="ordered.length" class="global-search-track" :style="{ height: `${ordered.length * rowHeight}px` }">
             <button v-for="{ result, index } in visibleRows" :key="resultKey(result)" class="workspace-result" role="option" :data-result-index="index" :style="{ top: `${index * rowHeight}px`, height: `${rowHeight}px` }" :tabindex="index === (focusedIndex >= 0 ? focusedIndex : firstVisibleIndex) ? 0 : -1" :aria-selected="false" :aria-posinset="index + 1" :aria-setsize="ordered.length" :title="result.file.name" @focus="focusedKey = resultKey(result)" @blur="focusedKey = ''" @click="open(result)" @keydown="onResultKeydown($event, index)">
               <img :src="accountDisplay.get(accountKey(result.userId, result.driveId)).icon" alt="" />
-              <span><strong>{{ result.file.name }}</strong><small :title="result.parentId">{{ accountDisplay.get(accountKey(result.userId, result.driveId)).name }} · {{ result.parentId || '路径由网盘提供' }} · {{ result.source }} · {{ new Date(result.updatedAt*1000).toLocaleString() }}</small></span><UiIcon name="chevron-right" :size="14" />
+              <span><strong><template v-for="(p, pi) in highlightParts(result.file.name)" :key="pi"><mark v-if="p.hit" class="hl">{{ p.text }}</mark><template v-else>{{ p.text }}</template></template></strong><small :title="result.parentId">{{ accountDisplay.get(accountKey(result.userId, result.driveId)).name }} · {{ result.source }} · {{ new Date(result.updatedAt*1000).toLocaleString() }}</small></span><UiIcon name="chevron-right" :size="14" />
             </button>
           </div>
           <div v-if="!busy && !ordered.length && !errors.length" class="workspace-empty-state global-search-empty">
@@ -275,7 +296,9 @@ onBeforeUnmount(() => resultsObserver?.disconnect())
 .global-search-form .input:focus { box-shadow: none; }
 .global-search-form .btn { min-width: 72px; }
 .global-search-icon { flex: 0 0 auto; color: var(--color-primary); }
-.global-search-options { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text-tertiary); font-size: 12px; }
+.global-search-options { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; color: var(--text-tertiary); font-size: 12px; }
+.global-search-kind-filters { display: inline-flex; align-items: center; gap: 4px; }
+.global-search :deep(mark.hl) { background: color-mix(in srgb, var(--color-warning) 35%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
 .global-search-toggle { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); cursor: pointer; }
 .global-search-toggle input { accent-color: var(--color-primary); }
 .global-search-status, .global-search-error { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 7px 9px; border-radius: var(--radius-sm); background: var(--bg-subtle); color: var(--text-secondary); font-size: 12.5px; }

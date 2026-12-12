@@ -22,9 +22,15 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	if err != nil {
 		return nil, err
 	}
+	if len(params.FileRefs) == 1 && params.FileRefs[0].IsDir != nil && *params.FileRefs[0].IsDir {
+		return nil, errors.New("S3 预签名链接不支持文件夹")
+	}
 	fileID := strings.TrimSpace(params.FileIDs[0])
 	download, err := d.GetDownloadURL(ctx, c, fileID, int(expiresIn/time.Second))
 	if err != nil {
+		if strings.Contains(err.Error(), "文件夹不能直接下载") {
+			return nil, errors.New("S3 预签名链接不支持文件夹")
+		}
 		return nil, err
 	}
 	name := strings.TrimSpace(params.ShareName)
@@ -68,9 +74,9 @@ func s3ShareExpiration(value string) (time.Duration, error) {
 	switch {
 	case remaining <= 0:
 		return 0, errors.New("S3 临时链接有效期已过期")
-	case remaining <= 24*time.Hour:
+	case remaining <= 24*time.Hour+5*time.Minute:
 		return 24 * time.Hour, nil
-	case remaining <= 7*24*time.Hour:
+	case remaining <= 7*24*time.Hour+5*time.Minute:
 		return 7 * 24 * time.Hour, nil
 	default:
 		return 0, errors.New("S3 临时链接只支持 1 天或 7 天")

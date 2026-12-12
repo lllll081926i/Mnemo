@@ -25,8 +25,23 @@ type Store struct {
 	dir            string
 	accountsDir    string
 	mu             sync.Mutex
-	directoryIndex []CachedSearchResult
+	directoryIndex []cachedIndexEntry
+	accountsCache  []*model.Account
+	accountsCached bool
+	accountsMod    time.Time
+	accountsSize   int64
+	settingsCache  Settings
+	settingsCached bool
+	settingsMod    time.Time
+	settingsSize   int64
 }
+
+type cachedIndexEntry struct {
+	result    CachedSearchResult
+	nameLower string
+}
+
+const maxDirectoryIndexEntries = 30000
 
 // Open creates (if needed) and opens the store directory.
 func Open(dir string) (*Store, error) {
@@ -44,7 +59,11 @@ func Open(dir string) (*Store, error) {
 func (s *Store) SetAccountsDir(d string) {
 	if d != "" {
 		_ = os.MkdirAll(d, 0o755)
+		s.mu.Lock()
 		s.accountsDir = d
+		s.accountsCached = false
+		s.accountsCache = nil
+		s.mu.Unlock()
 	}
 }
 
@@ -124,9 +143,9 @@ func (s *Store) SearchDirectoryCache(keyword string) ([]CachedSearchResult, erro
 		return out, nil
 	}
 	if s.directoryIndex != nil {
-		for _, result := range s.directoryIndex {
-			if strings.Contains(strings.ToLower(result.File.Name), keyword) {
-				out = append(out, result)
+		for i := range s.directoryIndex {
+			if strings.Contains(s.directoryIndex[i].nameLower, keyword) {
+				out = append(out, s.directoryIndex[i].result)
 				if len(out) >= 1000 {
 					break
 				}
@@ -140,14 +159,14 @@ func (s *Store) SearchDirectoryCache(keyword string) ([]CachedSearchResult, erro
 	}
 	entries, err := os.ReadDir(directoryPath)
 	if os.IsNotExist(err) {
-		s.directoryIndex = []CachedSearchResult{}
+		s.directoryIndex = []cachedIndexEntry{}
 		return out, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	index := []CachedSearchResult{}
-	seen := map[string]int{}
+	index := make([]cachedIndexEntry, 0, min(len(entries)*16, maxDirectoryIndexEntries))
+	seen := make(map[string]int, min(len(entries)*16, maxDirectoryIndexEntries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -165,21 +184,32 @@ func (s *Store) SearchDirectoryCache(keyword string) ([]CachedSearchResult, erro
 		}
 		for _, file := range doc.Files {
 			key := parts[1] + "|" + parts[2] + "|" + file.FileID
-			result := CachedSearchResult{UserID: parts[1], DriveID: parts[2], ParentID: parts[4], UpdatedAt: doc.UpdatedAt, File: file, Partial: doc.Complete == nil || !*doc.Complete}
+			nameLower := file.NameSearch
+			if nameLower == "" {
+				nameLower = strings.ToLower(file.Name)
+			}
+			item := cachedIndexEntry{
+				result:    CachedSearchResult{UserID: parts[1], DriveID: parts[2], ParentID: parts[4], UpdatedAt: doc.UpdatedAt, File: file, Partial: doc.Complete == nil || !*doc.Complete},
+				nameLower: nameLower,
+			}
 			if position, exists := seen[key]; exists {
-				if result.UpdatedAt >= index[position].UpdatedAt {
-					index[position] = result
+				if item.result.UpdatedAt >= index[position].result.UpdatedAt {
+					index[position] = item
 				}
-			} else {
+			} else if len(index) < maxDirectoryIndexEntries {
 				seen[key] = len(index)
-				index = append(index, result)
+				index = append(index, item)
+			} else if len(out) < 1000 && strings.Contains(nameLower, keyword) {
+				out = append(out, item.result)
 			}
 		}
 	}
-	s.directoryIndex = index
-	for _, result := range index {
-		if strings.Contains(strings.ToLower(result.File.Name), keyword) && len(out) < 1000 {
-			out = append(out, result)
+	if len(index) < maxDirectoryIndexEntries {
+		s.directoryIndex = index
+	}
+	for i := range index {
+		if strings.Contains(index[i].nameLower, keyword) && len(out) < 1000 {
+			out = append(out, index[i].result)
 		}
 	}
 	return out, nil

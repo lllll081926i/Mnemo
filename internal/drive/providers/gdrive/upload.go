@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mnemo-go/internal/drive"
@@ -22,6 +23,13 @@ import (
 )
 
 const uploadChunkSize = 5 * 1024 * 1024
+
+var gdriveChunkPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, uploadChunkSize)
+		return &buf
+	},
+}
 
 type uploadSession struct {
 	FileID    string `json:"fileId"`
@@ -220,7 +228,9 @@ func waitRetry(ctx context.Context, attempt int) error {
 }
 
 func (cl *client) sendChunks(ctx context.Context, s uploadSession, f *os.File, ui *model.UploadingUI, size, offset int64) error {
-	buf := make([]byte, uploadChunkSize)
+	bufPtr := gdriveChunkPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer gdriveChunkPool.Put(bufPtr)
 	stalls, recoveries := 0, 0
 	for {
 		if err := ctx.Err(); err != nil {

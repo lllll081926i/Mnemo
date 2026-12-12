@@ -14,6 +14,7 @@ internal/drive    ops 门面（唯一业务入口，禁止中央 if provider）
 internal/transfer  原生 Go 分段下载器 · 上传队列 · 跨盘迁移
 internal/sync      双向同步
 internal/preview   本地 Range/播放会话代理（鉴权流、HLS/DASH 与字幕）
+internal/provider   WebDAV 客户端底层实现（被 drive/providers/webdav 与 e2e 引用）
 internal/store     本地持久化（原子 JSON，多集合；读改写由 Store 互斥保护）
 internal/netx      HTTP/上传/哈希/限速 工具
 ```
@@ -33,12 +34,12 @@ internal/netx      HTTP/上传/哈希/限速 工具
 
 | 场景 | 路径 |
 |------|------|
-| 登录 | 前端 → app.Login* → provider.Auth → store.SaveAccount → 事件 account:changed |
-| 列表 | app.ListDir → drive ops → driver.List → model.File[] |
-| 下载 | app.Download → transfer/manager → driver.GetDownloadURL → dlengine 分段下载 |
-| 上传 | app.Upload → transfer/upload → driver.UploadOneFile（queue/direct 按能力） |
+| 登录 | 前端 → app.ProviderLogin → provider.Auth → store.SaveAccount → 事件 account:changed |
+| 列表 | app.ListDir / app.ListDirPage → drive ops → driver.List / ListPaged → model.File[] |
+| 下载 | app.DownloadFile / app.DownloadFolder → transfer/manager → driver.GetDownloadURL → dlengine 分段下载 |
+| 上传 | app.UploadFiles → transfer upload queue → driver.UploadOneFile（queue/direct 按能力） |
 | 播放 | app.PlayVideo → driver.GetVideoPreview → preview 播放会话代理 → HTML5 `<video>`；HLS/DASH 由按需加载的 HLS.js/dash.js 驱动 |
-| 迁移 | app.Migrate → transfer/migrate（server/stream/spool 策略） |
+| 迁移 | app.MigrateFiles → transfer/migrate（rapid / stream / spool 三条路径） |
 
 下载设置区分任务并发（默认 3）与单文件请求并发（默认 8，1–16）；插件的显式 `Concurrency` 是上限，预览代理模式不决定本地下载并发。分片使用有限 worker 与自适应大小，已有合法断点保留原布局；先同步数据再持久化分片完成位图，暂停/失败保存检查点，退出等待下载 worker 收尾。
 
@@ -54,16 +55,17 @@ internal/netx      HTTP/上传/哈希/限速 工具
 
 ## 依赖方向
 
-`app → drive → netx/model/store`；`providers → drive/netx/model`；无反向依赖。
+`app → drive → netx/model`；`app → store → vault`；`providers → drive/driveutil/netx/model`。
+`drive` 不引用 `store`，`netx`/`model` 不引用 `drive`、`store` 或 `app`，无反向依赖。
 provider 之间互相独立，只能通过 `drive` 注册表暴露能力。
 
 ## 工作区增强
 
 - `WorkspaceView.vue` 组合两个 `PanView` 实例，隔离目录位置、搜索输入、选中状态与键盘事件。原生拖入统一注册，通过落点路由到可见目标栏。盘内复制走 `drive.Copy`，跨账号复制进入迁移队列。
-- `GlobalSearch.vue` 先检索持久化目录缓存，按需用两个并发请求调用支持搜索的账号。缓存结果保留账号、盘、父目录和更新时间；缓存结果最多 1000 项，在线每账号最多展示 500 项。停止搜索后丢弃过期结果，不继续排队请求。
+- `GlobalSearch.vue` 先检索持久化目录缓存（命中 1000 条时提示缩小范围），按需用两个并发 worker 调用支持搜索的账号。缓存结果保留账号、盘、父目录和更新时间。停止搜索后丢弃过期结果，不继续排队请求。
 - `workspace.js` 提供分享文案解析、账号状态和备份白名单。备份采用版本化 JSON，包含偏好与本地收藏；不读取或导出账号 token。恢复是逐项合并，失败会提示部分恢复并允许重试。
 - `internal/sync/plan.go` 让预览与执行共用差异计划。执行前重新扫描并验证计划摘要，快照绑定账号、目录与方向；首次双向同步的同名文件按冲突处理。默认保留两份，也可选择本地或网盘。检测主要基于大小、时间与服务商提供的哈希元数据，不是全量内容扫描。
-- 同步下载先写临时文件再替换，上传前后核对本地文件状态；删除数量超过有效快照一半时停止。旧快照没有作用范围信息时不会用于自动传播删除。
+- 同步下载先写临时文件再替换，上传前后核对本地文件状态；删除数量超过计划快照一半（`ratio > 0.5`）时停止。旧快照没有作用范围信息时不会用于自动传播删除。
 - 迁移 `items` 保存每个资源的结果与错误；目标接口返回明确文件 ID 时可按需比较目标大小和共同哈希，接口不返回 ID 时明确标为未校验。流式传输检查字节数，失败回退临时文件；校验操作不修改迁移检查点。
 
 - 同步下载在替换前再次核对本地文件是否仍与计划一致，包括计划中不存在、下载期间新建的文件。远端哈希变化参与删除冲突判定；Windows 特殊路径及同步临时文件名不进入同步计划。

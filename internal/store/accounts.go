@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"mnemo-go/internal/model"
 	"mnemo-go/internal/vault"
@@ -20,8 +21,49 @@ func (s *Store) readAccounts() ([]*model.Account, error) {
 	return s.readAccountsUnlocked()
 }
 
+func cloneAccount(a *model.Account) *model.Account {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.Token != nil {
+		tok := *a.Token
+		if a.Token.Conn != nil {
+			conn := *a.Token.Conn
+			tok.Conn = &conn
+		}
+		cp.Token = &tok
+	}
+	return &cp
+}
+
+func cloneAccounts(list []*model.Account) []*model.Account {
+	if list == nil {
+		return nil
+	}
+	out := make([]*model.Account, len(list))
+	for i, a := range list {
+		out[i] = cloneAccount(a)
+	}
+	return out
+}
+
 func (s *Store) readAccountsUnlocked() ([]*model.Account, error) {
 	p := s.path(accountsFile)
+	info, statErr := os.Stat(p)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			s.accountsCached = true
+			s.accountsCache = nil
+			s.accountsMod = time.Time{}
+			s.accountsSize = 0
+			return nil, nil
+		}
+		return nil, statErr
+	}
+	if s.accountsCached && info.ModTime().Equal(s.accountsMod) && info.Size() == s.accountsSize {
+		return cloneAccounts(s.accountsCache), nil
+	}
 	b, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -30,6 +72,10 @@ func (s *Store) readAccountsUnlocked() ([]*model.Account, error) {
 		return nil, err
 	}
 	if len(b) == 0 {
+		s.accountsCached = true
+		s.accountsCache = nil
+		s.accountsMod = info.ModTime()
+		s.accountsSize = info.Size()
 		return nil, nil
 	}
 	vaultDir := s.accountsDir
@@ -43,13 +89,23 @@ func (s *Store) readAccountsUnlocked() ([]*model.Account, error) {
 		if err := json.Unmarshal(plain, &list); err != nil {
 			return nil, err
 		}
-		return compactAccounts(list), nil
+		compacted := compactAccounts(list)
+		s.accountsCache = cloneAccounts(compacted)
+		s.accountsCached = true
+		s.accountsMod = info.ModTime()
+		s.accountsSize = info.Size()
+		return compacted, nil
 	}
 	// legacy plaintext migration
 	if err := json.Unmarshal(b, &list); err != nil {
 		return nil, err
 	}
-	return compactAccounts(list), nil
+	compacted := compactAccounts(list)
+	s.accountsCache = cloneAccounts(compacted)
+	s.accountsCached = true
+	s.accountsMod = info.ModTime()
+	s.accountsSize = info.Size()
+	return compacted, nil
 }
 
 // compactAccounts tolerates partially written or hand-edited legacy account
@@ -88,7 +144,19 @@ func (s *Store) writeAccountsUnlocked(list []*model.Account) error {
 	if err != nil {
 		return err
 	}
-	return durableWrite(s.path(accountsFile), []byte(enc))
+	if err := durableWrite(s.path(accountsFile), []byte(enc)); err != nil {
+		s.accountsCached = false
+		return err
+	}
+	if info, err := os.Stat(s.path(accountsFile)); err == nil {
+		s.accountsCache = cloneAccounts(compactAccounts(list))
+		s.accountsCached = true
+		s.accountsMod = info.ModTime()
+		s.accountsSize = info.Size()
+	} else {
+		s.accountsCached = false
+	}
+	return nil
 }
 
 // ListAccounts returns all persisted accounts sorted by order then user id.

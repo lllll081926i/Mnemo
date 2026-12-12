@@ -1,7 +1,10 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useReaderChrome, shouldToggleReaderChrome } from '../player/reader-chrome'
 
 const props = defineProps({ bytes: Object, file: Object })
+const readerChrome = useReaderChrome()
+const chromeVisible = computed(() => !readerChrome || readerChrome.visible.value || loading.value || !!error.value)
 const content = ref(null)
 const stage = ref(null)
 const loading = ref(true)
@@ -17,6 +20,19 @@ let stageObserver = null
 let fitFrame = null
 let zoomRevision = 0
 let anchor = null
+let pointerStart = null
+
+function onStagePointerDown(event) {
+  if (event.button === 0) pointerStart = { x: event.clientX, y: event.clientY }
+}
+function onStageClick(event) {
+  if (pointerStart && Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 6) {
+    pointerStart = null
+    return
+  }
+  pointerStart = null
+  if (readerChrome && shouldToggleReaderChrome(event)) readerChrome.toggle()
+}
 
 function fitOnResize() {
   if (!fitToWidth.value || loading.value || fitFrame !== null) return
@@ -129,8 +145,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="document-viewer">
-    <div class="document-toolbar"><strong>Word 预览 <span v-if="pages">· {{ pages }} 页</span><span v-if="compatibilityMode"> · 兼容模式</span></strong>
+  <div class="document-viewer" :class="{ 'chrome-hidden': !chromeVisible }">
+    <div class="document-toolbar" :class="{ hidden: !chromeVisible }"><strong>Word 预览 <span v-if="pages">· {{ pages }} 页</span><span v-if="compatibilityMode"> · 兼容模式</span></strong>
       <div v-if="pages" class="document-controls">
         <form v-if="pages > 1" class="docx-jump" @submit.prevent="jumpToPage">
           <input v-model="pageDraft" inputmode="numeric" aria-label="跳转到 Word 页码" placeholder="页码" />
@@ -146,18 +162,25 @@ onBeforeUnmount(() => {
       <div v-if="loading" class="document-state" role="status"><span class="spin"></span>正在排版文档…</div>
     </Transition>
     <div v-if="error" class="document-state" role="alert"><span>{{ error }}</span><button class="btn sm" type="button" @click="renderDocument">重试</button></div>
-    <div ref="stage" class="docx-stage" role="region" aria-label="Word 文档内容" tabindex="0" :inert="loading || !!error"><div ref="content" class="docx-content" :style="{ zoom: zoom / 100 }"></div></div>
+    <div ref="stage" class="docx-stage" role="region" aria-label="Word 文档内容" tabindex="0" :inert="loading || !!error" @pointerdown="onStagePointerDown" @click="onStageClick"><div ref="content" class="docx-content" :style="{ zoom: zoom / 100 }"></div></div>
   </div>
 </template>
 
 <style scoped>
 .document-viewer { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.document-toolbar { position: relative; z-index: 3; min-height: 48px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border-light); background: var(--bg-surface); }
+.document-toolbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 4;
+  min-height: 46px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--border-light); background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+.document-toolbar.hidden { opacity: 0; transform: translateY(-100%); pointer-events: none; }
 .document-toolbar strong { font-size: 12px; color: var(--text-secondary); }
 .document-controls { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .docx-jump { display: flex; align-items: center; gap: 4px; }
 .docx-jump input { width: 54px; padding: 4px 6px; border: 1px solid var(--border-light); border-radius: 6px; background: var(--bg-surface); color: var(--text-primary); }
-.document-state { position: absolute; inset: 48px 0 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--bg-base); color: var(--text-secondary); font-size: 13px; }
+.document-state { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--bg-base); color: var(--text-secondary); font-size: 13px; }
 .docx-loading-leave-active { transition: opacity var(--motion-fast) var(--motion-ease); pointer-events: none; }
 .docx-loading-leave-to { opacity: 0; }
 .docx-stage { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; background: var(--bg-base); }
@@ -166,5 +189,5 @@ onBeforeUnmount(() => {
 .docx-content :deep(.docx-wrapper) { background: transparent; padding: 24px 0; }
 .docx-content :deep(section.docx) { margin: 0 auto 24px; box-shadow: var(--shadow-md); }
 @media (max-width: 600px) { .document-toolbar { flex-wrap: wrap; } .document-controls { flex-wrap: wrap; } }
-@media (prefers-reduced-motion: reduce) { .docx-loading-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .docx-loading-leave-active, .document-toolbar { transition: none; } }
 </style>

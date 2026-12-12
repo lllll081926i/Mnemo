@@ -129,6 +129,10 @@ func (a *App) SetupTray(icon []byte) {
 	}()
 }
 
+func (a *App) quitTray() {
+	systray.Quit()
+}
+
 // ITaskbarList3 must be created and used on the same COM apartment thread.
 type nativeTaskbar struct{ vtable *[21]uintptr }
 

@@ -18,15 +18,33 @@ export function directoryCacheKey(userId, driveId, mode = 'list', dirId = '', ke
 }
 
 export function parseShareText(text) {
-  const match = String(text || '').match(/https?:\/\/[^\s<>"'，。；）)]+/i)
+  const raw = String(text || '')
+  const domains = {
+    pikpak: ['mypikpak.com', 'mypikpak.net', 'pikpak.me'],
+    aliopen: ['alipan.com', 'aliyundrive.com'],
+    pan123: ['123pan.com', '123pan.cn', '123684.com', '123865.com', '123912.com'],
+  }
+  const allDomains = Object.values(domains).flat().map(d => d.replace(/\./g, '\\.')).join('|')
+  const match = raw.match(/https?:\/\/[^\s<>"'，。；）)]+/i)
+    || raw.match(new RegExp(`(?:www\\.)?(?:${allDomains})\\/[^\\s<>"'，。；）)]+`, 'i'))
   if (!match) return { url: '', password: '', provider: '' }
+  const normalizedUrl = /^https?:\/\//i.test(match[0]) ? match[0] : `https://${match[0]}`
   try {
-    const url = new URL(match[0])
+    const url = new URL(normalizedUrl)
     const host = url.hostname.toLowerCase()
-    const domains = { pikpak: ['mypikpak.com', 'pikpak.me'], aliopen: ['alipan.com', 'aliyundrive.com'], pan123: ['123pan.com', '123pan.cn', '123684.com', '123865.com', '123912.com'] }
     const provider = Object.keys(domains).find(key => domains[key].some(domain => host === domain || host.endsWith('.' + domain))) || ''
-    const code = String(text).match(/(?:提取码|访问码|密码|code)\s*[:：=]?\s*([a-z0-9]{4,8})/i)
-    return { url: url.href, password: code?.[1] || url.searchParams.get('pwd') || url.searchParams.get('password') || '', provider }
+    // 先将 URL 本身从文本中移除，避免把链接路径中包含的 code 片段误判为提取码
+    const restText = raw.replace(match[0], ' ')
+    const code = restText.match(/(?:提取码|访问码|密码|code)\s*[:：=]?\s*([a-z0-9]{4,8})/i)
+    const queryPwd = url.searchParams.get('pwd')
+      || url.searchParams.get('password')
+      || url.searchParams.get('p')
+      || url.searchParams.get('SharePwd')
+      || url.searchParams.get('sharePwd')
+      || url.searchParams.get('pass_code')
+      || url.searchParams.get('passcode')
+      || ''
+    return { url: url.href, password: code?.[1] || queryPwd, provider }
   } catch { return { url: '', password: '', provider: '' } }
 }
 
@@ -40,12 +58,16 @@ export function syncAccountAuthState(accounts) {
       accountHealth[userId] = { status: 'auth', message: '登录凭据已过期，请重新授权', checkedAt: Date.now() }
     } else if (accountHealth[userId]?.status === 'auth') {
       delete accountHealth[userId]
+    } else if (account.usage?.status === 'available' && accountHealth[userId] && accountHealth[userId].status !== 'ok') {
+      accountHealth[userId] = { status: 'ok', message: '', checkedAt: Date.now() }
     }
   }
 }
 
 function rawErrorText(error) {
-  return String(error?.message || error || '').replace(/^Error:\s*/i, '').trim()
+  const main = String(error?.message || error || '').replace(/^Error:\s*/i, '').trim()
+  const cause = error?.cause ? String(error.cause?.message || error.cause || '').replace(/^Error:\s*/i, '').trim() : ''
+  return cause && !main.includes(cause) ? `${main} ${cause}` : main
 }
 
 // Convert provider/HTTP implementation details into short, actionable copy.

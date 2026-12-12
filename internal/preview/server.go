@@ -88,6 +88,7 @@ type playbackSession struct {
 	dashResourceIDs map[string]string
 	resourceOrder   []playbackResourceRef
 	resourceSeq     uint64
+	tsIndex         *tsSeekIndex
 	refreshGate     chan struct{}
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -116,8 +117,75 @@ type playbackResourceRef struct {
 }
 
 const playbackSessionTTL = 12 * time.Hour
+const maxPlaybackSessions = 256
 const maxPlaybackResources = 2048
 const localFileGrantTTL = 12 * time.Hour
+
+var proxyCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 128<<10)
+		return &buf
+	},
+}
+
+func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
+	bp := proxyCopyBufPool.Get().(*[]byte)
+	defer proxyCopyBufPool.Put(bp)
+	return io.CopyBuffer(dst, src, *bp)
+}
+
+type dnsCacheEntry struct {
+	ips     []net.IPAddr
+	expires time.Time
+}
+
+const (
+	dnsCacheTTL        = 30 * time.Second
+	maxDNSCacheEntries = 512
+)
+
+var (
+	dnsCacheMu sync.Mutex
+	dnsCache   = make(map[string]dnsCacheEntry)
+)
+
+func lookupSafeProxyIPs(ctx context.Context, host string) ([]net.IPAddr, error) {
+	key := strings.ToLower(strings.TrimSpace(host))
+	now := time.Now()
+	dnsCacheMu.Lock()
+	if entry, ok := dnsCache[key]; ok && now.Before(entry.expires) {
+		ips := entry.ips
+		dnsCacheMu.Unlock()
+		return ips, nil
+	}
+	dnsCacheMu.Unlock()
+
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("proxy target has no address")
+	}
+	for _, ip := range ips {
+		if isBlockedProxyIP(ip.IP) {
+			return nil, fmt.Errorf("proxy target resolves to a private address")
+		}
+	}
+
+	dnsCacheMu.Lock()
+	if len(dnsCache) >= maxDNSCacheEntries {
+		for k, v := range dnsCache {
+			if now.After(v.expires) || len(dnsCache) >= maxDNSCacheEntries {
+				delete(dnsCache, k)
+			}
+		}
+	}
+	dnsCache[key] = dnsCacheEntry{ips: ips, expires: time.Now().Add(dnsCacheTTL)}
+	dnsCacheMu.Unlock()
+	return ips, nil
+}
+
 const maxLocalFileGrants = 1024
 
 // dashTokenParam keeps the local stream token separate from an upstream DASH
@@ -164,6 +232,10 @@ func NewServer(roots ...string) (*Server, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 32
+	transport.ReadBufferSize = 64 << 10
+	transport.WriteBufferSize = 64 << 10
 	transport.Proxy = globalProxy
 	transport.DialContext = s.safeProxyDialContext
 	s.proxyTransport = transport
@@ -272,6 +344,24 @@ func (s *Server) PlaybackURL(source PlaybackSource) (string, error) {
 			delete(s.sessions, key)
 		}
 	}
+	for len(s.sessions) >= maxPlaybackSessions {
+		var oldestKey string
+		var oldestTime time.Time
+		for key, session := range s.sessions {
+			session.mu.Lock()
+			lu := session.lastUsed
+			session.mu.Unlock()
+			if oldestKey == "" || lu.Before(oldestTime) {
+				oldestKey = key
+				oldestTime = lu
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		s.sessions[oldestKey].revoke()
+		delete(s.sessions, oldestKey)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.sessions[id] = &playbackSession{
 		ctx:             ctx,
@@ -285,6 +375,28 @@ func (s *Server) PlaybackURL(source PlaybackSource) (string, error) {
 	}
 	s.sessionsMu.Unlock()
 	return fmt.Sprintf("%s/stream/%s?t=%s", s.BaseURL(), id, url.QueryEscape(s.token)), nil
+}
+
+// ReleaseSessionURL revokes the playback session identified by a local /stream/<id> URL.
+func (s *Server) ReleaseSessionURL(localURL string) {
+	u, err := url.Parse(strings.TrimSpace(localURL))
+	if err != nil || !strings.HasPrefix(u.Path, "/stream/") {
+		return
+	}
+	rest := strings.TrimPrefix(u.Path, "/stream/")
+	id, _, _ := strings.Cut(rest, "/")
+	if id == "" {
+		return
+	}
+	s.sessionsMu.Lock()
+	session := s.sessions[id]
+	if session != nil {
+		delete(s.sessions, id)
+	}
+	s.sessionsMu.Unlock()
+	if session != nil {
+		session.revoke()
+	}
 }
 
 func clonePlaybackSource(source PlaybackSource) PlaybackSource {
@@ -489,6 +601,7 @@ func (session *playbackSession) dashResourceID(baseURL, rawQuery string) (string
 func (session *playbackSession) trimResourcesLocked() {
 	for len(session.resourceOrder) > maxPlaybackResources {
 		oldest := session.resourceOrder[0]
+		session.resourceOrder[0] = playbackResourceRef{}
 		session.resourceOrder = session.resourceOrder[1:]
 		if oldest.Dash {
 			if source, ok := session.dashResources[oldest.ID]; ok {
@@ -501,6 +614,11 @@ func (session *playbackSession) trimResourcesLocked() {
 			delete(session.resources, oldest.ID)
 			delete(session.resourceIDs, target)
 		}
+	}
+	if cap(session.resourceOrder) > maxPlaybackResources*2 && len(session.resourceOrder) <= maxPlaybackResources {
+		compacted := make([]playbackResourceRef, len(session.resourceOrder))
+		copy(compacted, session.resourceOrder)
+		session.resourceOrder = compacted
 	}
 }
 
@@ -981,7 +1099,7 @@ func (s *Server) proxySessionRequest(w http.ResponseWriter, r *http.Request, ses
 			corsHeaders(w, r)
 			w.WriteHeader(http.StatusOK)
 			if r.Method != http.MethodHead {
-				_, _ = io.Copy(w, resp.Body)
+				_, _ = copyWithPool(w, resp.Body)
 			}
 			return
 		}
@@ -1035,7 +1153,7 @@ func (s *Server) proxySessionRequest(w http.ResponseWriter, r *http.Request, ses
 		corsHeaders(w, r)
 		w.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, resp.Body)
+			_, _ = copyWithPool(w, resp.Body)
 		}
 		return
 	}
@@ -1603,7 +1721,7 @@ func (s *Server) safeProxyDialContext(ctx context.Context, network, address stri
 	if isExplicitLocalProxyHost(host) || s.isAllowedProxyHostHostPort(host, port) {
 		return (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	ips, err := lookupSafeProxyIPs(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -1647,17 +1765,9 @@ func validateResolvedProxyHost(ctx context.Context, host string) error {
 		}
 		return nil
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	_, err := lookupSafeProxyIPs(ctx, host)
 	if err != nil {
 		return fmt.Errorf("proxy target DNS lookup failed: %w", err)
-	}
-	if len(ips) == 0 {
-		return fmt.Errorf("proxy target has no address")
-	}
-	for _, ip := range ips {
-		if isBlockedProxyIP(ip.IP) {
-			return fmt.Errorf("proxy target resolves to a private address")
-		}
 	}
 	return nil
 }

@@ -18,21 +18,21 @@ type Driver interface {
 }
 ```
 
-Provider 实现时**内嵌 `drive.BaseDriver`** 并覆盖支持的方法。`BaseDriver` 未提供默认实现的方法（如 `Mkdir`、`Rename`、`Move`、`Copy`、`Delete`）仍须显式实现；不支持的操作返回 `drive.NotSupported`，并关闭对应能力。新增包应加接口编译断言，避免只参考示例而漏掉实际契约：
+Provider 实现时**内嵌 `drive.BaseDriver`** 并覆盖支持的方法。`BaseDriver` 未提供默认实现的方法（如 `Mkdir`、`Rename`、`Move`、`Copy`、`Delete`）仍须显式实现；不支持的操作返回 `drive.NotSupported`，并关闭对应能力。
+
+实际做法：`drive.Driver` 的必需方法由编译器强制（缺少即 `go build` 失败），**无需**再写 `var _ drive.Driver = (*Driver)(nil)` 断言。现有 14 个 provider 中只有 gdrive / pan189 / thunder 写了该行。需要断言的是**可选能力接口**（`OfflineDriver`、`RemoteFavorites`、`FreshFileDriver`），因为它们在 `registrycheck` 里被反射比对。另外：在 `drive.NewCapabilities` 的 `overrides` 里使用的键必须在 `Capabilities` struct 有同 tag 字段且有对应 `case` 分支，否则会被静默忽略；`registrycheck` 会拦住这类遗漏。
 
 ```go
 type Driver struct{ drive.BaseDriver }
 
-var _ drive.Driver = (*Driver)(nil)
-
-func (d *Driver) List(...) ([]model.File, error) { ... }   // 必实现
+func (d *Driver) List(...) ([]model.File, error) { ... }   // 必实现，编译器强制
 func (d *Driver) Search(...) ...                          // 可选
 func (d *Driver) UploadOneFile(...) ...                   // 可选
 ```
 
 ### 新鲜文件元数据
 
-需要绕过驱动内存池或 UI 占位详情时，实现 `drive.FreshFileDriver.GetFileFresh(ctx, c, fileID)`。`drive.GetFileFreshContext` 优先重新列出已知父目录；缺少父目录时使用驱动的新鲜详情接口。无法从远端确认文件的驱动必须返回错误，不能把占位名称、大小 0 或旧缓存当作可删除来源的依据。普通浏览仍可使用原有缓存。
+需要绕过驱动内存池或 UI 占位详情时，实现 `drive.FreshFileDriver.GetFileFresh(ctx, c, fileID)`。`drive.GetFileFreshContext` 优先重新列出已知父目录；缺少父目录时使用驱动的新鲜详情接口。无法从远端确认文件的驱动必须返回错误，不能把占位名称、大小 0 或旧缓存当作可删除来源的依据。普通浏览仍可使用原有缓存。当前实现该接口的为 lanzou / ilanzou / pan189，`registrycheck` 会锁定这组 provider 的冷启动行为。
 
 移动迁移必须重新列出目标所属目录并匹配目标 ID，再核对类型、大小及共同哈希。冷启动恢复缺少父目录时保留来源，提示刷新目录；不得用同名文件猜测目标。
 
@@ -60,7 +60,7 @@ func init() {
 ```
 
 ### 能力位
-`drive.Capabilities` 与旧版 TS `DriveProviderCapabilities` 一一对应。
+`drive.Capabilities` 是能力的唯一来源，字段定义见 `internal/drive/capabilities.go`。
 UI 菜单/操作按能力位裁剪；能力位声明了但 Driver 未实现的方法会返回
 `ErrNotImplemented`，属实现缺陷（应由单测守护）。
 
@@ -77,7 +77,7 @@ type RemoteFavorites interface {
 
 另外覆盖 `Driver.Favorite`，返回远端确认成功的文件 ID。`ListFavorites` 必须读取完整分页，保留文件所属空间和父目录，异常时返回错误而不是部分列表。账号类型差异由插件内部处理（如 OneDrive 个人账号返回不支持）；权限不足、网络故障等不能作为“不支持”的依据。
 
-UI 使用 `App.AddFavorite` / `App.RemoveFavorite` / `App.ListFavorites`；本地回退、云端快照、备份与账号隔离由 app/store 层负责。不要在 UI 再调用一次 `FavoriteFiles`，也不要在中央代码按 provider 写分支。逐盘现状见 [收藏核查表](PROVIDER_STATUS.md#收藏逐盘核查2026-09-10)。
+UI 使用 `App.AddFavorite` / `App.RemoveFavorite` / `App.ListFavorites`；本地回退、云端快照、备份与账号隔离由 app/store 层负责。不要在 UI 再调用一次 `FavoriteFiles`，也不要在中央代码按 provider 写分支。逐盘现状见 [收藏与哈希](PROVIDER_STATUS.md#29-收藏与哈希)。
 
 ### 下载源契约
 
@@ -104,7 +104,7 @@ import (
 
 ## 2. 模型（internal/model）
 
-- `model.File`：统一列表/详情模型（字段与旧版一致）。
+- `model.File`：统一列表/详情模型（字段见 `internal/model/file.go`）。
 - `model.TokenInfo`：登录凭据；`tokenfrom/user_id` 命名空间隔离。
   挂载存储类（webdav/s3）用 `TokenInfo.Conn`。
 - `model.UploadingUI`：上传任务视图，进度写 `ui.Upload`。
@@ -116,7 +116,7 @@ import (
 
 云离线功能实现 `drive.OfflineDriver`，创建、查询、删除统一使用 `drive.Context` 和 `drive.OfflineTask`；不要让应用层依赖某个 provider 的私有返回类型。设备身份固定，轮换凭据在释放账号锁前通过 `drive.PersistToken` 保存。
 
-完整实现离线契约时必须开启 `offlineDownload`，并添加编译断言。`registrycheck` 会逐盘核对注册开关、驱动开关及统一门面是否与实现一致；应用层验证开关传递到前端，前端验证支持账号确实显示入口，防止出现“已实现但未开放”。没有实现的网盘不能仅打开开关。
+完整实现离线契约时必须开启 `offlineDownload`，并添加编译断言。`registrycheck` 自动校验的能力面：分享/收藏/云离线/冷启动四类适配器一致性、`Capabilities` 字段与 `NewCapabilities` 键映射、provider 实际使用的 overrides 键、每个已注册 provider 的 `docs/providers/<id>.md` 与 `PROVIDER_STATUS.md` 登记。新增可比对适配器时扩展 `internal/drive/providers/registrycheck`，不要靠文档描述。没有实现的网盘不能仅打开开关。
 
 ## 4. 登录流（Auth）
 
@@ -148,12 +148,13 @@ import (
   pikpak GCID+OSS、pan139 chunk）。
 - 进度写 `ui.Upload.DownSize/DownProcess`。
 
-## 7. 移植自旧版（参考实现）
+## 7. 从旧版 TS 实现移植（已不可用）
 
-1. 读 `../Mnemo/src/drive/providers/<id>.ts`（驱动适配）+ `../Mnemo/src/<id>/*.ts`（API）。
-2. 读同包内已移植 provider（`pikpak/`、`aliopen/` 是最完整的参考）。
-3. 逐方法移植，字段/端点/加密算法必须与旧版一致。
-4. 完成后：
+本仓库不包含旧版 TypeScript 前端的工作副本，历史实现无法在本地读取。新盘只能按服务商官方协议实现，并以同包已有 provider 为结构参照。
+
+1. 选一个结构相近的现役 provider 作参照（`pikpak/`、`aliopen/` 实现最完整）。
+2. 实现 `drive.Driver` 契约；字段、端点、签名算法按服务商官方文档确定。
+3. 完成后：
    - `go build ./...`
    - `internal/drive/providers/all.go` 加 blank import
    - 为纯逻辑写单测（签名算法、分页、映射等）
@@ -161,7 +162,7 @@ import (
 ## 8. 检查清单
 
 - [ ] `internal/drive/meta.go` 的 `builtinMetas` 已登记（label/icon/rootKey）
-- [ ] 能力位与旧版 `driveProviderCapabilities` 一致
+- [ ] 能力位与 `internal/drive/capabilities.go` 的基线组合一致（`standardFileCaps` + 显式 overrides）
 - [ ] 登录流可用（Auth 或挂载表单）
 - [ ] list / getDownloadUrl / 文件操作可用
 - [ ] 上传/秒传按能力位实现

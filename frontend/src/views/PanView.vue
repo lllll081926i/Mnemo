@@ -313,10 +313,12 @@ const rootKey = computed(() => meta.value.rootKey || 'root')
 const rootTitle = computed(() => meta.value.rootTitle || '全部文件')
 
 // ---------- 数据加载 ----------
-// 目录缓存：按 provider、账号、存储、模式、目录和关键词隔离。
+// 目录缓存：按 provider、账号、存储、模式、目录和关键词隔离；采用真实 LRU + 文件总条数上限控制内存。
 const dirCache = new Map() // key -> { files: File[], at: number }
-const DIR_CACHE_MAX = 200
+const DIR_CACHE_MAX = 150
+const DIR_CACHE_MAX_FILES = 30000
 const DIR_CACHE_TTL_MS = 10 * 60 * 1000
+let dirCacheFileCount = 0
 const TREE_PREFETCH_LIMIT = 6
 const TREE_PREFETCH_CONCURRENCY = 2
 const TREE_PREFETCH_DELAY_MS = 180
@@ -361,17 +363,33 @@ function reuseDirectorySnapshot(previous, incoming) {
 function dirCacheKey(uidV, didV, modeV, idV, kwV) {
   return directoryCacheKey(uidV, didV, modeV, idV, kwV)
 }
+function deleteDirCacheEntry(key) {
+  const prev = dirCache.get(key)
+  if (!prev) return
+  dirCacheFileCount = Math.max(0, dirCacheFileCount - (prev.files?.length || 0))
+  dirCache.delete(key)
+}
 function cacheDir(key, list) {
-  dirCache.set(key, { files: list, at: Date.now() })
-  if (dirCache.size > DIR_CACHE_MAX) { const first = dirCache.keys().next().value; dirCache.delete(first) }
+  deleteDirCacheEntry(key)
+  const arr = Array.isArray(list) ? list : []
+  dirCache.set(key, { files: arr, at: Date.now() })
+  dirCacheFileCount += arr.length
+  while (dirCache.size > DIR_CACHE_MAX || (dirCache.size > 1 && dirCacheFileCount > DIR_CACHE_MAX_FILES)) {
+    const oldest = dirCache.keys().next().value
+    if (oldest === undefined) break
+    deleteDirCacheEntry(oldest)
+  }
 }
 function getCachedDir(key) {
   const cached = dirCache.get(key)
   if (!cached) return null
   if (Date.now() - cached.at > DIR_CACHE_TTL_MS) {
-    dirCache.delete(key)
+    deleteDirCacheEntry(key)
     return null
   }
+  // LRU: 命中时移动到 Map 末尾
+  dirCache.delete(key)
+  dirCache.set(key, cached)
   return cached
 }
 function queueCacheWrite(key, action) {
@@ -711,11 +729,11 @@ const displayFiles = computed(() => {
 
 // 名称高亮：搜索关键词命中部分拆段（模板用 <mark> 渲染，无关键词时零开销）
 const hlKeyword = computed(() => (mode.value === 'search' ? submittedSearchQuery.value : ''))
-const thumbErrors = ref(new Set())
+// 使用非响应式 Set，单张缩略图失败仅更新自身组件状态，彻底消除视口内 O(N²) 级联重算。
+const thumbErrors = new Set()
 function markThumbError(source) {
-  const failures = thumbErrors.value
-  failures.add(source)
-  if (failures.size > 256) failures.delete(failures.values().next().value)
+  thumbErrors.add(source)
+  if (thumbErrors.size > 512) thumbErrors.delete(thumbErrors.values().next().value)
 }
 
 function namePartsOf(name, kw) {
@@ -1380,9 +1398,23 @@ async function openFile(file) {
       const openedPath = mode.value === 'list' && parentId === dirId.value
         ? pathStack.value.map(part => ({ ...part })) : [{ id: parentId, name: '所在目录' }]
       const prefs = getPrefs()
+      // 仅媒体预览需要同目录同类文件用于上下集/切图；视频模式同时保留同目录外挂字幕文件。
+      const SUBTITLE_EXTS = new Set(['srt', 'vtt', 'ass', 'ssa', 'sup'])
+      const siblingFiles = (kind === 'image' || kind === 'audio' || kind === 'video')
+        ? listShown.value.filter(candidate => {
+          if (candidate.isDir) return false
+          if (openKindOf(candidate, caps.value) === kind) return true
+          if (kind === 'video') {
+            const name = String(candidate.name || '').toLowerCase()
+            const dot = name.lastIndexOf('.')
+            return dot > 0 && SUBTITLE_EXTS.has(name.slice(dot + 1))
+          }
+          return false
+        })
+        : []
       await openPreviewWindow({
         account: { user_id: uid.value, drive_id: did.value },
-        file, files: listShown.value, capabilities: caps.value, kind,
+        file, files: siblingFiles, capabilities: caps.value, kind,
         preferences: { ...Object.fromEntries(['defaultVolume', 'defaultSpeed', 'seekStep', 'autoCloseOnEnd', 'autoLoadSubtitles', 'oledBackground', 'themeStyle'].map(key => [key, prefs[key]])), theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light' },
       })
       recordRecentItem({ userId: accountId, driveId, fileId: file.file_id, dirId: parentId, name: file.name, isDir: false, path: openedPath })
@@ -1595,13 +1627,11 @@ async function doRename() {
   } finally { modalBusy.value = false }
 }
 
-// 有效期选项（天数）转为绝对时间字符串，与后端 parseFlexibleTime 契约一致
+// 有效期选项（天数）统一转为标准 UTC RFC3339（无毫秒），兼容全网盘 API 与 share-expiry 解析
 function shareExpireAt(days) {
   const d = Number(days)
   if (!days || !Number.isFinite(d) || d <= 0) return undefined
-  const t = new Date(Date.now() + d * 86400000)
-  const p = (n) => String(n).padStart(2, '0')
-  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`
+  return new Date(Date.now() + d * 86400000).toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
 async function doShare() {
@@ -1618,7 +1648,7 @@ async function doShare() {
         password: shareForm.value.password || undefined,
       })
       const url = item && (item.share_url || item.share_msg || item.full_share_msg)
-      const password = item && (item.share_pwd || shareForm.value.password)
+      const password = item?.share_pwd || ''
       if (url) {
         const text = password ? `${url}\n提取码: ${password}` : url
         const copied = await copyText(text)
@@ -1902,7 +1932,7 @@ function onTreeEnter(e, node) {
     const zoom = document.body.currentCSSZoom || 1
     const x = Math.max(8, Math.min(rect.right / zoom + 8, window.innerWidth / zoom - 278))
     const y = Math.max(8, Math.min(rect.top / zoom, window.innerHeight / zoom - 300))
-    const preview = { name: node.name, x, y, items: [], loading: true }
+    const preview = { name: node.name, node, x, y, items: [], loading: true }
     hoverPreview.value = preview
     try {
       const list = await listDirectorySnapshot(id, { silent: true, previewOnly: true })
@@ -1922,7 +1952,16 @@ function onPreviewEnter() { clearTimeout(hoverTimer) }
 function onPreviewLeave() { dismissHoverPreview() }
 
 function openPreviewItem(f) {
+  const previewParent = hoverPreview.value?.node
   dismissHoverPreview()
+  if (f?.isDir) {
+    if (previewParent?.file_id) {
+      treeParents.value[f.file_id] = previewParent.file_id
+      treeNames.value[f.file_id] = f.name
+    }
+    selectTreeNode(f)
+    return
+  }
   openFile(f)
 }
 
@@ -2005,7 +2044,7 @@ function onKey(e) {
   }
   else if (e.code === 'Space' && focusId.value) {
     const f = listShown.value[focusedFileIndex.value]
-    if (f) { toggleSel(f); e.preventDefault() }
+    if (f) { toggleSel(f, { ctrlKey: true }); e.preventDefault() }
   }
 }
 
@@ -2038,7 +2077,7 @@ watch(() => [props.account?.user_id || '', props.account?.drive_id || '', rootKe
   expanded.value = {}
   treeParents.value = {}
   treeNames.value = {}
-  thumbErrors.value.clear()
+  thumbErrors.clear()
   // 恢复该账号上次浏览位置；没有记录时回根目录
   const saved = (getPrefs().panLocations || {})[a.user_id + props.locationKey]
   if (saved && saved.dirId && saved.dirId !== rootKey.value) {
@@ -2068,11 +2107,19 @@ async function onDropUpload(paths) {
 }
 
 function openMkdirModal() {
+  if (!props.account || mode.value !== 'list' || !caps.value.createFolder) {
+    emit('toast', '当前位置不支持新建文件夹', 'warn')
+    return
+  }
   inputText.value = ''
   modal.value = 'mkdir'
 }
 
 function openUploadModal() {
+  if (!props.account || mode.value !== 'list' || !caps.value.upload) {
+    emit('toast', '当前位置不支持上传文件', 'warn')
+    return
+  }
   pickUploadFiles()
 }
 
@@ -2147,10 +2194,9 @@ defineExpose({
   },
 })
 
-watch(listEl, (el) => {
-  listResizeObserver?.disconnect()
-  listResizeObserver = null
-  listScrollKey = el ? currentScrollKey() : ''
+let observedListEl = null
+function restoreScrollForKey(el, nextKey) {
+  listScrollKey = el ? nextKey : ''
   restoringListScroll = Boolean(el)
   if (!el) return
   const scrollTop = scrollMemory.get(listScrollKey) || 0
@@ -2161,28 +2207,41 @@ watch(listEl, (el) => {
     el.scrollTop = scrollTop
     virtualScrollTop.value = el.scrollTop
     restoringListScroll = false
-    if (typeof ResizeObserver === 'undefined') return
-    listResizeObserver = new ResizeObserver(() => {
-      if (typeof requestAnimationFrame !== 'function') {
-        updateVirtualMetrics(el)
-        return
-      }
-      if (listResizeFrame) return
-      listResizeFrame = requestAnimationFrame(() => {
-        listResizeFrame = 0
-        updateVirtualMetrics(el)
-      })
-    })
-    listResizeObserver.observe(el)
   })
+}
+
+watch([listEl, () => currentScrollKey()], ([el, nextKey]) => {
+  if (el !== observedListEl) {
+    listResizeObserver?.disconnect()
+    listResizeObserver = null
+    observedListEl = el
+    if (el && typeof ResizeObserver !== 'undefined') {
+      listResizeObserver = new ResizeObserver(() => {
+        if (typeof requestAnimationFrame !== 'function') {
+          updateVirtualMetrics(el)
+          return
+        }
+        if (listResizeFrame) return
+        listResizeFrame = requestAnimationFrame(() => {
+          listResizeFrame = 0
+          updateVirtualMetrics(el)
+        })
+      })
+      listResizeObserver.observe(el)
+    }
+  }
+  restoreScrollForKey(el, nextKey)
 }, { flush: 'post' })
 watch([listShown, viewMode], () => nextTick(() => updateVirtualMetrics()), { flush: 'post' })
 
 let pageActive = false
 let pageWasDeactivated = false
+let dirtyDirectory = false
+let dirtyFavorites = false
 let stopPreviewSaved
 let stopFavoritesChanged
 let stopClipboardMigration
+let stopCacheCleared
 function activatePage() {
   if (pageActive) return
   pageActive = true
@@ -2191,8 +2250,16 @@ function activatePage() {
   window.addEventListener('mouseup', sideUp)
   if (pageWasDeactivated && props.account) {
     pageWasDeactivated = false
-    load(dirId.value)
-    loadFavorites()
+    if (dirtyDirectory) {
+      dirtyDirectory = false
+      refresh()
+    } else if (!getCachedDir(dirCacheKey(uid.value, did.value, mode.value, dirId.value, mode.value === 'search' ? submittedSearchQuery.value : ''))) {
+      load(dirId.value)
+    }
+    if (dirtyFavorites || !favoritesLoaded.value) {
+      dirtyFavorites = false
+      loadFavorites()
+    }
   }
 }
 function deactivatePage() {
@@ -2212,10 +2279,24 @@ onDeactivated(deactivatePage)
 onMounted(() => {
   stopClipboardMigration = onEvent('migrate:progress', clipboardMigrationEvent)
   stopFavoritesChanged = onEvent('favorites:changed', (event) => {
-    if (!running && event?.user_id === uid.value && event?.drive_id === did.value) loadFavorites()
+    if (running || event?.user_id !== uid.value || event?.drive_id !== did.value) return
+    if (!pageActive) { dirtyFavorites = true; return }
+    loadFavorites()
   })
   stopPreviewSaved = onEvent('preview:saved', (user, drive) => {
-    if (user === uid.value && drive === did.value) refresh()
+    if (user !== uid.value || drive !== did.value) return
+    if (!pageActive) { dirtyDirectory = true; return }
+    refresh()
+  })
+  stopCacheCleared = onEvent('cache:cleared', () => {
+    cacheEpoch++
+    dirCache.clear()
+    dirCacheFileCount = 0
+    thumbErrors.clear()
+    columnSnapshots.value = {}
+    columnErrors.value = {}
+    if (!pageActive) { dirtyDirectory = true; return }
+    if (props.account) refresh()
   })
   activatePage()
 })
@@ -2229,6 +2310,7 @@ onBeforeUnmount(() => {
   stopPreviewSaved?.()
   stopFavoritesChanged?.()
   stopClipboardMigration?.()
+  stopCacheCleared?.()
   deactivatePage()
   clearTimeout(hoverTimer)
   clearTimeout(scrollMemoryTimer)
@@ -2381,7 +2463,7 @@ onBeforeUnmount(() => {
         ></div>
 
         <!-- 右侧文件区（支持桌面文件拖拽上传） -->
-        <DragDropZone class="pan-right pan-file-region" @drop-files="onDropUpload" @drop="dropCloudFiles($event)">
+        <DragDropZone class="pan-right pan-file-region" :disabled="mode !== 'list' || !caps.upload" @drop-files="onDropUpload" @drop="dropCloudFiles($event)">
           <!-- 面包屑路径条（置顶、矮） -->
           <nav class="pathbar" aria-label="当前位置">
             <template v-if="mode === 'list'">
@@ -2405,9 +2487,9 @@ onBeforeUnmount(() => {
               <button v-if="caps.createFolder" class="tbtn sm" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" @click="inputText = ''; modal = 'mkdir'"><UiIcon name="plus" :size="14" /><span class="pan-compact-label">新建</span></button>
               <template v-if="caps.upload">
               <button class="tbtn sm" title="上传文件 (Ctrl+U)" aria-label="上传文件" @click="pickUploadFiles"><UiIcon name="upload" :size="14" /><span class="pan-compact-label">上传</span></button>
-              <button class="tbtn sm icon" title="上传文件夹" aria-label="上传文件夹" @click="pickUploadFolder"><UiIcon name="chevron-down" :size="13" /></button>
+              <button class="tbtn sm" title="上传文件夹" aria-label="上传文件夹" @click="pickUploadFolder"><UiIcon name="folder-plus" :size="14" /><span class="pan-compact-label">传文件夹</span></button>
             </template>
-              <button v-if="fileClipboard" class="tbtn sm" :disabled="clipboardBusy || !!fileClipboard.jobId" title="粘贴到当前目录 (Ctrl/⌘+V)" @click="pasteFiles"><UiIcon name="copy" :size="14" />粘贴 {{ fileClipboard.files.length }}</button>
+              <button v-if="fileClipboard" class="tbtn sm" :disabled="clipboardBusy || !!fileClipboard.jobId" title="粘贴到当前目录 (Ctrl/⌘+V)" @click="pasteFiles()"><UiIcon name="copy" :size="14" />粘贴 {{ fileClipboard.files.length }}</button>
               <button v-if="fileClipboard" class="tbtn icon" :disabled="clipboardBusy" title="清空剪贴板" @click="clearFileClipboard"><UiIcon name="close" :size="14" /></button>
             </div>
             <div v-if="!selectedCount" class="toppanbtn pan-search-tools" :class="{ 'is-searching': mode === 'search' && caps.search }">
@@ -2464,20 +2546,28 @@ onBeforeUnmount(() => {
               ><UiIcon v-if="allSelected" name="check" :size="11" /></button>
             </div>
             <span class="fileicon" aria-hidden="true"></span>
-            <span class="filename">名称</span>
+            <button type="button" class="filename head-sort-btn" :class="{ active: sortKey === 'name' }" @click="sortKey === 'name' ? (sortAsc = !sortAsc) : (sortKey = 'name', sortAsc = true)">名称<UiIcon v-if="sortKey === 'name'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="12" /></button>
             <span class="fstar-mark" aria-hidden="true"></span>
-            <span class="filesize">大小</span>
-            <span class="filetime">修改时间</span>
+            <button type="button" class="filesize head-sort-btn" :class="{ active: sortKey === 'size' }" @click="sortKey === 'size' ? (sortAsc = !sortAsc) : (sortKey = 'size', sortAsc = false)">大小<UiIcon v-if="sortKey === 'size'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="12" /></button>
+            <button type="button" class="filetime head-sort-btn" :class="{ active: sortKey === 'time' }" @click="sortKey === 'time' ? (sortAsc = !sortAsc) : (sortKey = 'time', sortAsc = false)">修改时间<UiIcon v-if="sortKey === 'time'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="12" /></button>
           </div>
 
           <!-- 骨架屏加载状态 -->
-          <div v-if="loading && !listShown.length" :class="viewMode === 'list' ? 'skeleton-list' : 'skeleton-grid'">
+          <div v-if="loading && !listShown.length" :class="viewMode === 'list' ? 'skeleton-list' : viewMode === 'columns' ? 'skeleton-columns' : 'skeleton-grid'">
             <template v-if="viewMode === 'list'">
               <div v-for="i in 8" :key="i" class="skeleton-row">
                 <div class="skeleton skeleton-icon"></div>
                 <div class="skeleton skeleton-name" :style="{ width: (40 + (i * 7) % 35) + '%' }"></div>
                 <div class="skeleton skeleton-size"></div>
                 <div class="skeleton skeleton-date"></div>
+              </div>
+            </template>
+            <template v-else-if="viewMode === 'columns'">
+              <div v-for="col in 3" :key="col" class="skeleton-col">
+                <div v-for="row in 7" :key="row" class="skeleton-row">
+                  <div class="skeleton skeleton-icon"></div>
+                  <div class="skeleton skeleton-name" :style="{ width: (45 + ((col * 11 + row * 9) % 40)) + '%' }"></div>
+                </div>
               </div>
             </template>
             <template v-else>
@@ -2497,8 +2587,7 @@ onBeforeUnmount(() => {
           <div
             v-else-if="viewMode === 'list'"
             ref="listEl"
-            :key="currentScrollKey()"
-            class="file-list content-reveal"
+            class="file-list"
             role="listbox"
             aria-multiselectable="true"
             :aria-label="`${modeTitle}，共 ${listShown.length} 项`"
@@ -2563,8 +2652,7 @@ onBeforeUnmount(() => {
           <div
             v-else
             ref="listEl"
-            :key="currentScrollKey()"
-            class="file-list gridlist content-reveal"
+            class="file-list gridlist"
             :class="{ 'grid-virtual': gridVirtualized }"
             role="listbox"
             aria-multiselectable="true"
@@ -2615,7 +2703,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="gridVirtualBottom > 0" aria-hidden="true" :style="{ gridColumn: '1 / -1', height: gridVirtualBottom + 'px' }"></div>
             <div v-if="!listShown.length" class="workspace-empty-state" style="grid-column:1/-1">
-              <UiIcon name="folder" :size="36" />
+              <UiIcon :name="mode === 'trash' ? 'trash' : mode === 'search' ? 'search' : mode === 'favorite' ? 'star' : 'folder'" :size="36" />
               <span class="wes-title">{{ mode === 'trash' ? '回收站为空' : mode === 'search' ? '没有找到匹配文件' : mode === 'favorite' ? '暂无收藏' : '空目录' }}</span>
             </div>
           </div>

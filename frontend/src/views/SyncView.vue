@@ -105,8 +105,8 @@ const form = ref(emptyForm())
 
 const dirOptions = [
   { key: 'two-way', label: '双向同步' },
-  { key: 'push', label: '单向上传 (本地 → 网盘)' },
-  { key: 'pull', label: '单向下载 (网盘 → 本地)' },
+  { key: 'push', label: '仅上传 (本地→云)' },
+  { key: 'pull', label: '仅下载 (云→本地)' },
 ]
 
 const dirLabel = { 'two-way': '双向', push: '单向上传', pull: '单向下载' }
@@ -439,6 +439,12 @@ onBeforeUnmount(deactivateView)
             <span class="sync-path" :title="job.local_dir">本地：{{ job.local_dir }}</span>
             <span style="color:var(--text-tertiary);flex-shrink:0">{{ dirArrow[job.direction] || '⇄' }}</span>
             <span class="sync-path account-inline" :title="job.remote_name || job.remote_dir"><img v-if="accountOf(job)" :src="providerIconUrl(providerMetaOf(accountOf(job), providers))" alt="" />{{ accountOf(job) ? accountName(accountOf(job)) + ' / ' : '' }}{{ job.remote_name || (job.remote_dir === 'root' ? '根目录' : job.remote_dir) }}</span>
+          </div>
+          <div class="sync-task-meta">
+            <span>{{ job.intervalMin > 0 ? `每 ${job.intervalMin} 分钟自动同步` : '手动触发' }}</span>
+            <span>· 冲突：{{ job.conflictPolicy === 'remote' ? '云端优先' : job.conflictPolicy === 'local' ? '本地优先' : '保留双方副本' }}</span>
+            <span v-if="job.deletePropagation">· 同步删除已启用</span>
+            <span v-if="runStates[job.id]?.updatedAt">· 上次：{{ new Date(runStates[job.id].updatedAt * 1000).toLocaleString() }}</span>
           </div>
           <SyncTaskProgress v-if="running.has(job.id)" :task-id="job.id" :name="job.name" :progress-by-id="progress" />
           <TaskIssue v-if="!running.has(job.id)" :issue="runStates[job.id]?.issue" action="同步文件" :user-id="job.user_id" write-operation />

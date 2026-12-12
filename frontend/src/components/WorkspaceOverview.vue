@@ -28,7 +28,10 @@ function status(account) {
 }
 function capacity(account) {
   const usage = account.usage
-  if (usage?.status !== 'available' || !Number.isFinite(usage.size) || usage.size <= 0 || !Number.isFinite(usage.used)) return '容量未知'
+  if (usage?.type === 'unlimited') {
+    return Number.isFinite(usage.used) && usage.used > 0 ? `${formatBytes(usage.used)} / 不限量` : '空间不限量'
+  }
+  if (!Number.isFinite(usage?.size) || usage.size <= 0 || !Number.isFinite(usage?.used)) return '容量未知'
   return `${formatBytes(usage.used)} / ${formatBytes(usage.size)}`
 }
 async function refresh() {

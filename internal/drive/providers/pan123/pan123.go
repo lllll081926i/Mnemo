@@ -477,13 +477,16 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 	data := parseMap(resp.Data)
 	used := firstInt64(data, "SpaceUsed", "spaceUsed")
 	total := firstInt64(data, "SpacePermanent", "spacePermanent") + firstInt64(data, "SpaceTemp", "spaceTemp")
-	if used != 0 || total != 0 {
+	if total > 0 {
+		if used < 0 {
+			used = 0
+		}
+		if used > total {
+			used = total
+		}
 		token.UsedSize = used
 		token.TotalSize = total
-		token.FreeSize = total - used
-		if token.FreeSize < 0 {
-			token.FreeSize = 0
-		}
+		token.FreeSize = max(0, total-used)
 	}
 	name := firstString(data, "Nickname", "nickname", "Passport", "passport", "Mail", "mail")
 	if name != "" {
@@ -763,8 +766,13 @@ func asString(v any) string {
 func asInt64(v any) int64 {
 	switch t := v.(type) {
 	case json.Number:
-		n, _ := t.Int64()
-		return n
+		if n, err := t.Int64(); err == nil {
+			return n
+		}
+		if f, err := t.Float64(); err == nil {
+			return int64(f)
+		}
+		return 0
 	case float64:
 		return int64(t)
 	case string:
@@ -1603,7 +1611,7 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 		return nil, err
 	}
 	data := parseMap(resp.Data)
-	shareKey := firstString(data, "ShareKey", "ShareId")
+	shareKey := firstString(data, "ShareKey", "shareKey", "ShareId", "shareId")
 	shareURL := firstString(data, "ShareUrl", "shareUrl")
 	if shareURL == "" && shareKey != "" {
 		shareURL = "https://www.123pan.com/s/" + shareKey
@@ -1615,13 +1623,17 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	if pwd == "" {
 		pwd = params.Password
 	}
+	normalizedExp := ""
+	if strings.TrimSpace(params.Expiration) != "" && strings.TrimSpace(params.Expiration) != "0" && strings.TrimSpace(params.Expiration) != "-1" {
+		normalizedExp = expiration
+	}
 	item := &model.ShareItem{
 		AccountID:   c.UserID,
 		ShareID:     shareKey,
 		ShareURL:    shareURL,
 		SharePwd:    pwd,
 		ShareName:   shareName,
-		Expiration:  params.Expiration,
+		Expiration:  normalizedExp,
 		DriveID:     c.DriveID,
 		FileID:      params.FileIDs[0],
 		FileIDList:  params.FileIDs,
@@ -1793,8 +1805,12 @@ func pan123ShareList(ctx context.Context, d *Driver, c drive.Context, shareKey, 
 				})
 			}
 		}
-		if len(list) == 0 || asString(pick(data, "Next", "next")) == "-1" {
+		nextCursor := asString(pick(data, "Next", "next"))
+		if len(list) == 0 || nextCursor == "-1" {
 			return out, nil
+		}
+		if nextCursor != "" {
+			query["next"] = nextCursor
 		}
 	}
 	return nil, errors.New("123: 分享文件分页超过上限")

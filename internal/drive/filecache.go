@@ -34,7 +34,7 @@ type fileMetaEntry struct {
 	element    *list.Element
 }
 
-var fileCache = newFileMetaCache(20000, 64<<20, 1024, 8<<20)
+var fileCache = newFileMetaCache(10000, 24<<20, 1024, 4<<20)
 
 func newFileMetaCache(listedEntries int, listedBytes int64, pinnedEntries int, pinnedBytes int64) *fileMetaCache {
 	return &fileMetaCache{

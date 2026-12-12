@@ -131,7 +131,7 @@ func (cl *client) profile(ctx context.Context) error {
 	}
 	token.ProviderAccountID = result.User.ID
 	token.Name, token.NickName, token.UserName, token.Avatar = result.User.Name, result.User.Name, result.User.Email, result.User.Avatar
-	token.TotalSize, token.UsedSize, token.FreeSize = 0, 0, 0
+	token.TotalSize, token.UsedSize, token.FreeSize, token.QuotaUnlimited = 0, 0, 0, false
 	if result.Quota.Usage != "" {
 		n, err := number(result.Quota.Usage)
 		if err != nil {
@@ -146,6 +146,8 @@ func (cl *client) profile(ctx context.Context) error {
 		}
 		token.TotalSize = n
 		token.FreeSize = max(0, n-token.UsedSize)
+	} else {
+		token.QuotaUnlimited = true
 	}
 	return nil
 }

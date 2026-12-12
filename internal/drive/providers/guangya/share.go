@@ -65,9 +65,17 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	if shareID == "" {
 		shareID = shareURL
 	}
-	password := guangyaShareField(data, response, "shareCode", "sharePwd", "sharePassword", "password", "pwd", "passCode", "passcode", "code")
+	// 严禁把外层 response["code"]（业务状态码 0/200）误当成无密码分享的提取码。
+	password := guangyaShareField(data, nil, "shareCode", "sharePwd", "sharePassword", "password", "pwd", "passCode", "passcode", "code")
+	if password == "" {
+		password = guangyaShareField(response, nil, "shareCode", "sharePwd", "sharePassword", "password", "pwd", "passCode", "passcode")
+	}
 	if password == "" {
 		password = strings.TrimSpace(params.Password)
+	}
+	expiration := ""
+	if duration > 0 {
+		expiration = time.Now().AddDate(0, 0, duration).UTC().Format(time.RFC3339)
 	}
 	return &model.ShareItem{
 		AccountID:   c.UserID,
@@ -77,7 +85,7 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 		SharePwd:    password,
 		ShareName:   title,
 		SharePolicy: "public",
-		Expiration:  params.Expiration,
+		Expiration:  expiration,
 		FileID:      fileIDs[0],
 		FileIDList:  fileIDs,
 		ShareMsg:    "创建成功",
@@ -99,8 +107,12 @@ func (d *Driver) CancelShare(ctx context.Context, c drive.Context, share model.S
 	if err := cl.post(ctx, guangyaDeleteSharePath, map[string]any{"ids": []string{shareID}}, &response); err != nil {
 		return err
 	}
-	if _, err := guangyaShareResponseData(response); err != nil {
-		return fmt.Errorf("光鸭云盘取消分享失败: %w", err)
+	if code, exists := response["code"]; exists && !guangyaShareSuccessCode(code) {
+		message := guangyaShareField(response, nil, "message", "msg", "error_description", "error")
+		if message == "" {
+			message = "服务端未说明原因"
+		}
+		return fmt.Errorf("光鸭云盘取消分享失败: %s", message)
 	}
 	return nil
 }

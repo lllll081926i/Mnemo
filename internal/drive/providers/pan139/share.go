@@ -85,6 +85,10 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 		return nil, errors.New("移动云盘创建分享未返回链接")
 	}
 	shareID := firstPan139ShareString(link.LinkID.String(), link.ObjID.String(), shareURL)
+	expiration := ""
+	if period != nil && *period > 0 {
+		expiration = time.Now().AddDate(0, 0, *period).UTC().Format(time.RFC3339)
+	}
 	return &model.ShareItem{
 		AccountID:   c.UserID,
 		DriveID:     c.DriveID,
@@ -93,7 +97,7 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 		SharePwd:    link.Passwd,
 		ShareName:   name,
 		SharePolicy: "public",
-		Expiration:  params.Expiration,
+		Expiration:  expiration,
 		FileID:      displayIDs[0],
 		FileIDList:  displayIDs,
 		ShareMsg:    "创建成功",
@@ -111,6 +115,8 @@ func pan139RawShareRefs(refs []drive.FileRef) []drive.FileRef {
 }
 
 func pan139ShareTargets(ids []string, refs []drive.FileRef) (folders, files []string) {
+	folders = []string{}
+	files = []string{}
 	isDir := make(map[string]bool, len(refs))
 	for _, ref := range refs {
 		id := strings.TrimSpace(ref.ID)
@@ -147,10 +153,10 @@ func pan139SharePeriod(value string) (*int, error) {
 	switch {
 	case remaining <= 0:
 		return nil, errors.New("移动云盘分享有效期已过期")
-	case remaining <= 24*time.Hour:
+	case remaining <= 24*time.Hour+5*time.Minute:
 		days := 1
 		return &days, nil
-	case remaining <= 7*24*time.Hour:
+	case remaining <= 7*24*time.Hour+5*time.Minute:
 		days := 7
 		return &days, nil
 	default:

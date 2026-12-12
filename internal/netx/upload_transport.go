@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,15 +15,37 @@ type uploadResponseBody struct {
 	io.ReadCloser
 	cancel context.CancelFunc
 	idle   time.Duration
+	mu     sync.Mutex
+	timer  *time.Timer
+	closed bool
 }
 
 func (body *uploadResponseBody) Read(data []byte) (int, error) {
-	timer := time.AfterFunc(body.idle, body.cancel)
-	defer timer.Stop()
-	return body.ReadCloser.Read(data)
+	body.mu.Lock()
+	if !body.closed {
+		if body.timer == nil {
+			body.timer = time.AfterFunc(body.idle, body.cancel)
+		} else {
+			body.timer.Reset(body.idle)
+		}
+	}
+	body.mu.Unlock()
+	n, err := body.ReadCloser.Read(data)
+	body.mu.Lock()
+	if body.timer != nil {
+		body.timer.Stop()
+	}
+	body.mu.Unlock()
+	return n, err
 }
 
 func (body *uploadResponseBody) Close() error {
+	body.mu.Lock()
+	body.closed = true
+	if body.timer != nil {
+		body.timer.Stop()
+	}
+	body.mu.Unlock()
 	body.cancel()
 	return body.ReadCloser.Close()
 }
@@ -83,15 +106,24 @@ func BoundedUploadTransport(original *http.Transport, timeout time.Duration) *ht
 
 type uploadRoutingTransport struct {
 	control http.RoundTripper
-	once    sync.Once
-	upload  *http.Transport
+	mu      sync.Mutex
+	upload  atomic.Pointer[http.Transport]
 }
 
 func (transport *uploadRoutingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.Context().Value(uploadRequestKey{}) == true {
 		if base, ok := transport.control.(*http.Transport); ok {
-			transport.once.Do(func() { transport.upload = BoundedUploadTransport(base, 90*time.Second) })
-			return transport.upload.RoundTrip(request)
+			up := transport.upload.Load()
+			if up == nil {
+				transport.mu.Lock()
+				up = transport.upload.Load()
+				if up == nil {
+					up = BoundedUploadTransport(base, 90*time.Second)
+					transport.upload.Store(up)
+				}
+				transport.mu.Unlock()
+			}
+			return up.RoundTrip(request)
 		}
 	}
 	return transport.control.RoundTrip(request)
@@ -101,12 +133,7 @@ func (transport *uploadRoutingTransport) CloseIdleConnections() {
 	if closer, ok := transport.control.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
-	transport.once.Do(func() {
-		if base, ok := transport.control.(*http.Transport); ok {
-			transport.upload = BoundedUploadTransport(base, 90*time.Second)
-		}
-	})
-	if transport.upload != nil {
-		transport.upload.CloseIdleConnections()
+	if up := transport.upload.Load(); up != nil {
+		up.CloseIdleConnections()
 	}
 }

@@ -119,6 +119,8 @@ var pikpakFileDetailCache = struct {
 
 type pikpakVIPCacheEntry struct {
 	isVIP     bool
+	vipName   string
+	vipExpire string
 	expiresAt time.Time
 }
 
@@ -300,6 +302,8 @@ func apiURL(path string) string {
 const (
 	pikpakMinRateLimitSeconds        = 30
 	pikpakRiskControlCooldownSeconds = 10 * 60
+	// PikPakFreeDailyDownloadLimit is PikPak's 20 GiB daily download traffic cap for free users.
+	PikPakFreeDailyDownloadLimit int64 = 20 << 30
 )
 
 // PikPakAccessProhibitedError marks a provider-side risk-control block. It is
@@ -421,6 +425,12 @@ func parseAPIErrorWithRetry(data []byte, status int, retryAfter string) error {
 		}
 		return &PikPakAccessProhibitedError{RetryAfterSeconds: seconds}
 	}
+	if strings.Contains(detail, "daily_download") || strings.Contains(detail, "download_limit") ||
+		strings.Contains(detail, "download_quota") || strings.Contains(detail, "traffic_limit") ||
+		strings.Contains(detail, "need_more_quota") || strings.Contains(detail, "exceed_download") ||
+		strings.Contains(detail, "下载流量") || strings.Contains(detail, "流量不足") {
+		return errors.New("pikpak: daily_download_limit: 免费账号今日下载流量已达 20 GB 上限，请明日重试或升级会员")
+	}
 	// 常见错误友好化（对齐旧版 parsePikPakError）
 	switch strings.ToLower(e.Error) {
 	case "invalid_account_or_password":
@@ -514,13 +524,14 @@ type File struct {
 type apiInt64 int64
 
 func (n *apiInt64) UnmarshalJSON(data []byte) error {
-	var number json.Number
-	if err := json.Unmarshal(data, &number); err != nil {
-		return err
-	}
-	if string(data) == "null" {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` {
 		*n = 0
 		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal([]byte(trimmed), &number); err != nil {
+		return err
 	}
 	value, err := number.Int64()
 	if err != nil {
@@ -708,8 +719,8 @@ func (c *client) detailWithUsage(ctx context.Context, fileID, usage string) (*Fi
 	return item, nil
 }
 
-// About returns quota.
-func (c *client) About(ctx context.Context) (used, total int64) {
+// AboutCheck verifies the current access token against /drive/v1/about and returns quota.
+func (c *client) AboutCheck(ctx context.Context) (used, total int64, err error) {
 	var resp struct {
 		Quota struct {
 			Limit apiInt64  `json:"limit"`
@@ -717,13 +728,22 @@ func (c *client) About(ctx context.Context) (used, total int64) {
 			Usage *apiInt64 `json:"usage"`
 		} `json:"quota"`
 	}
-	if err := c.get(ctx, "/drive/v1/about", nil, &resp); err == nil {
-		if resp.Quota.Usage != nil {
-			return int64(*resp.Quota.Usage), int64(resp.Quota.Limit)
-		}
-		return int64(resp.Quota.Used), int64(resp.Quota.Limit)
+	if err := c.get(ctx, "/drive/v1/about", nil, &resp); err != nil {
+		return 0, 0, err
 	}
-	return 0, 0
+	if resp.Quota.Usage != nil {
+		return int64(*resp.Quota.Usage), int64(resp.Quota.Limit), nil
+	}
+	return int64(resp.Quota.Used), int64(resp.Quota.Limit), nil
+}
+
+// About returns quota.
+func (c *client) About(ctx context.Context) (used, total int64) {
+	used, total, err := c.AboutCheck(ctx)
+	if err != nil {
+		return 0, 0
+	}
+	return used, total
 }
 
 func originalLink(f *File) string {
@@ -818,14 +838,14 @@ func (c *client) DownloadURL(ctx context.Context, fileID string) (string, int64,
 	return resp.URL, int64(resp.Size), nil
 }
 
-// VipInfo returns whether the account has a VIP.
-func (c *client) VipInfo(ctx context.Context) bool {
+// VipDetails returns VIP status, display label, expiry string, and whether the check succeeded.
+func (c *client) VipDetails(ctx context.Context) (isVIP bool, vipName, vipExpire string, ok bool) {
 	cacheKey := strings.Join([]string{c.deviceID, c.accountID}, "\x00")
 	now := time.Now()
 	pikpakVIPCache.Lock()
-	if entry, ok := pikpakVIPCache.items[cacheKey]; ok && entry.expiresAt.After(now) {
+	if entry, found := pikpakVIPCache.items[cacheKey]; found && entry.expiresAt.After(now) {
 		pikpakVIPCache.Unlock()
-		return entry.isVIP
+		return entry.isVIP, entry.vipName, entry.vipExpire, true
 	}
 	pikpakVIPCache.Unlock()
 	var resp struct {
@@ -839,17 +859,35 @@ func (c *client) VipInfo(ctx context.Context) bool {
 		} `json:"vip"`
 	}
 	if err := c.get(ctx, "/drive/v1/privilege/vip", nil, &resp); err != nil {
-		return false
+		return false, "", "", false
 	}
-	isVIP := resp.Vip.Identity > 0
+	isVIP = resp.Vip.Identity > 0
 	if resp.Data != nil {
 		expires, _ := time.Parse(time.RFC3339, resp.Data.Expire)
 		kind := strings.ToLower(strings.TrimSpace(resp.Data.Type))
 		isVIP = strings.EqualFold(resp.Data.Status, "ok") && ((kind != "" && kind != "novip") || expires.After(now))
+		if isVIP {
+			if kind != "" && kind != "novip" {
+				vipName = strings.ToUpper(kind[:1]) + kind[1:] + " VIP"
+			} else {
+				vipName = "VIP"
+			}
+			if !expires.IsZero() {
+				vipExpire = expires.Format("2006-01-02")
+			}
+		}
+	} else if isVIP {
+		vipName = "VIP"
 	}
 	pikpakVIPCache.Lock()
-	pikpakVIPCache.items[cacheKey] = pikpakVIPCacheEntry{isVIP: isVIP, expiresAt: time.Now().Add(10 * time.Minute)}
+	pikpakVIPCache.items[cacheKey] = pikpakVIPCacheEntry{isVIP: isVIP, vipName: vipName, vipExpire: vipExpire, expiresAt: time.Now().Add(10 * time.Minute)}
 	pikpakVIPCache.Unlock()
+	return isVIP, vipName, vipExpire, true
+}
+
+// VipInfo returns whether the account has a VIP.
+func (c *client) VipInfo(ctx context.Context) bool {
+	isVIP, _, _, _ := c.VipDetails(ctx)
 	return isVIP
 }
 
@@ -1453,7 +1491,12 @@ func pikpakExpirationDays(expiration string) (int, error) {
 	}
 	target, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		target, err = time.Parse("2006-01-02", value)
+		for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+			if parsed, lerr := time.ParseInLocation(layout, value, time.Local); lerr == nil {
+				target, err = parsed, nil
+				break
+			}
+		}
 	}
 	if err != nil {
 		return 0, errors.New("PikPak 分享有效期格式无效")

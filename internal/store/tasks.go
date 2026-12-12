@@ -38,9 +38,6 @@ func (s *Store) SaveDownloadTask(t *model.DownloadTask) error {
 	if err != nil {
 		return err
 	}
-	for i := range list {
-		list[i] = safeStoredDownloadTask(list[i])
-	}
 	safeTask := safeStoredDownloadTask(*t)
 	replaced := false
 	for i := range list {
@@ -54,6 +51,35 @@ func (s *Store) SaveDownloadTask(t *model.DownloadTask) error {
 		list = append(list, safeTask)
 	}
 	return s.writeJSONUnlocked(tasksFile, list)
+}
+
+// DeleteDownloadTasks removes multiple download tasks in a single atomic write.
+func (s *Store) DeleteDownloadTasks(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []model.DownloadTask
+	err := s.readJSON(tasksFile, &list)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	selected := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		selected[id] = struct{}{}
+	}
+	out := list[:0]
+	for i := range list {
+		if _, remove := selected[list[i].ID]; remove {
+			continue
+		}
+		out = append(out, list[i])
+	}
+	return s.writeJSONUnlocked(tasksFile, out)
 }
 
 func safeStoredDownloadTask(task model.DownloadTask) model.DownloadTask {

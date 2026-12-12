@@ -82,7 +82,7 @@ Windows 需要 WebView2 Runtime（Windows 10/11 通常已提供）。Linux 运�
 
 ## 支持的服务
 
-当前源码包含 14 个已注册驱动。一刻相册已移除，不再支持。Google Drive 为 v0.4.7 发版后的新增适配。
+当前源码注册 14 个驱动（`internal/drive/providers/all.go` 的 blank import 数量）。
 
 | 服务 | 服务 | 服务 |
 |---|---|---|

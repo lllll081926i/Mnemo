@@ -1,7 +1,6 @@
 package onedrive
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,7 +130,6 @@ func (c *client) sessionUpload(ctx context.Context, dc drive.Context, f *os.File
 		}
 	}
 
-	buf := make([]byte, sessionChunkSize)
 	retries := make(map[int64]int)
 	recoveryCount := 0
 	ui.MarkUploadSending()
@@ -139,19 +137,19 @@ func (c *client) sessionUpload(ctx context.Context, dc drive.Context, f *os.File
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		length := min(int64(len(buf)), size-pos)
-		n, err := io.ReadFull(io.NewSectionReader(f, pos, length), buf[:length])
+		length := min(int64(sessionChunkSize), size-pos)
+		end := pos + length - 1
+		section := io.NewSectionReader(f, pos, length)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, sess.UploadURL, section)
 		if err != nil {
 			return err
 		}
-		chunk := buf[:n]
-		end := pos + int64(n) - 1
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, sess.UploadURL, bytes.NewReader(chunk))
-		if err != nil {
-			return err
+		req.ContentLength = length
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(io.NewSectionReader(f, pos, length)), nil
 		}
 		req.Header.Set("Content-Range", "bytes "+strconv.FormatInt(pos, 10)+"-"+strconv.FormatInt(end, 10)+"/"+strconv.FormatInt(size, 10))
-		req.Header.Set("Content-Length", strconv.Itoa(n))
+		req.Header.Set("Content-Length", strconv.FormatInt(length, 10))
 		resp, err := netx.DoUpload(c.http.HTTP, req)
 		var body []byte
 		var readErr error
@@ -205,7 +203,7 @@ func (c *client) sessionUpload(ctx context.Context, dc drive.Context, f *os.File
 			if json.Unmarshal(body, &item) != nil || strings.TrimSpace(item.ID) == "" {
 				return errors.New("onedrive: 上传提交未返回文件 ID")
 			}
-			if pos+int64(n) != size {
+			if pos+length != size {
 				return errors.New("onedrive: 文件未传完但服务端返回已完成")
 			}
 			ui.Upload.FileID = item.ID
@@ -220,7 +218,7 @@ func (c *client) sessionUpload(ctx context.Context, dc drive.Context, f *os.File
 			return errors.New("onedrive: 分片回执缺少续传位置，会话已保留")
 		}
 		next, err := strconv.ParseInt(strings.SplitN(pending.NextExpectedRanges[0], "-", 2)[0], 10, 64)
-		if err != nil || next <= pos || next > pos+int64(n) || next > size {
+		if err != nil || next <= pos || next > pos+length || next > size {
 			return errors.New("onedrive: 分片回执位置异常，会话已保留")
 		}
 		pos = next

@@ -40,7 +40,101 @@ var globalProxy atomic.Value // stores string
 
 // SetGlobalProxy configures the proxy used by all subsequently created netx
 // clients (and the download engine). An empty string disables proxying.
-func SetGlobalProxy(proxyURL string) { globalProxy.Store(proxyURL) }
+func SetGlobalProxy(proxyURL string) {
+	prev := GlobalProxy()
+	globalProxy.Store(proxyURL)
+	if prev != proxyURL {
+		closePooledTransportsExcept(proxyURL)
+	}
+}
+
+const maxPooledTransports = 8
+
+type pooledTransportEntry struct {
+	routing *uploadRoutingTransport
+	base    *http.Transport
+	lastUse int64
+}
+
+var (
+	transportPoolMu  sync.Mutex
+	transportPool    = make(map[string]*pooledTransportEntry)
+	transportPoolSeq atomic.Int64
+)
+
+func newBaseTransport(proxyURL string) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 128
+	t.MaxIdleConnsPerHost = 24
+	t.IdleConnTimeout = 90 * time.Second
+	t.ReadBufferSize = 64 << 10
+	t.WriteBufferSize = 64 << 10
+	t.ForceAttemptHTTP2 = true
+	if proxyURL != "" {
+		if u, err := url.Parse(proxyURL); err == nil && u.Scheme != "" {
+			t.Proxy = http.ProxyURL(u)
+		}
+	}
+	return t
+}
+
+func getPooledEntry(proxyURL string) *pooledTransportEntry {
+	seq := transportPoolSeq.Add(1)
+	transportPoolMu.Lock()
+	if entry, ok := transportPool[proxyURL]; ok {
+		entry.lastUse = seq
+		transportPoolMu.Unlock()
+		return entry
+	}
+	base := newBaseTransport(proxyURL)
+	entry := &pooledTransportEntry{
+		routing: &uploadRoutingTransport{control: base},
+		base:    base,
+		lastUse: seq,
+	}
+	var evicted []*pooledTransportEntry
+	for len(transportPool) >= maxPooledTransports {
+		var oldestKey string
+		var oldestSeq int64
+		for k, v := range transportPool {
+			if oldestKey == "" || v.lastUse < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.lastUse
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		evicted = append(evicted, transportPool[oldestKey])
+		delete(transportPool, oldestKey)
+	}
+	transportPool[proxyURL] = entry
+	transportPoolMu.Unlock()
+	for _, e := range evicted {
+		e.routing.CloseIdleConnections()
+	}
+	return entry
+}
+
+func closePooledTransportsExcept(keepProxy string) {
+	transportPoolMu.Lock()
+	var stale []*pooledTransportEntry
+	for k, v := range transportPool {
+		if k != keepProxy {
+			stale = append(stale, v)
+		}
+	}
+	transportPoolMu.Unlock()
+	for _, e := range stale {
+		e.routing.CloseIdleConnections()
+	}
+}
+
+// SharedTransport returns a pooled, tuned http.Transport for the given proxy URL
+// (empty string means direct connection). Callers MUST NOT mutate the returned transport.
+func SharedTransport(proxyURL string) *http.Transport {
+	return getPooledEntry(proxyURL).base
+}
 
 // GlobalProxy returns the currently configured global proxy URL.
 func GlobalProxy() string {
@@ -230,15 +324,20 @@ func NewClient(timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	c := &Client{HTTP: &http.Client{Timeout: timeout, Transport: &uploadRoutingTransport{control: http.DefaultTransport}, CheckRedirect: SafeCheckRedirect}, UA: DefaultUA}
 	if TestTransportHook != nil {
-		c.HTTP = &http.Client{Timeout: timeout, Transport: TestTransportHook, CheckRedirect: SafeCheckRedirect}
-		return c
+		return &Client{HTTP: &http.Client{Timeout: timeout, Transport: TestTransportHook, CheckRedirect: SafeCheckRedirect}, UA: DefaultUA}
 	}
 	if gp := GlobalProxy(); gp != "" {
-		return c.WithProxy(gp)
+		return &Client{
+			HTTP:  &http.Client{Timeout: timeout, Transport: getPooledEntry(gp).routing, CheckRedirect: SafeCheckRedirect},
+			UA:    DefaultUA,
+			Proxy: gp,
+		}
 	}
-	return c
+	return &Client{
+		HTTP: &http.Client{Timeout: timeout, Transport: getPooledEntry("").routing, CheckRedirect: SafeCheckRedirect},
+		UA:   DefaultUA,
+	}
 }
 
 // NewClientWithSystemProxy builds a client that prefers the application's
@@ -334,15 +433,11 @@ func normalizeProxyEndpoint(raw, defaultScheme string) string {
 // WithProxy returns a client that routes traffic through proxyURL.
 func (c *Client) WithProxy(proxyURL string) *Client {
 	clone := *c
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if u, err := url.Parse(proxyURL); err == nil && u.Scheme != "" {
-		transport.Proxy = http.ProxyURL(u)
-	}
 	checkRedirect := c.HTTP.CheckRedirect
 	if checkRedirect == nil {
 		checkRedirect = SafeCheckRedirect
 	}
-	clone.HTTP = &http.Client{Transport: &uploadRoutingTransport{control: transport}, Timeout: c.HTTP.Timeout, CheckRedirect: checkRedirect}
+	clone.HTTP = &http.Client{Transport: getPooledEntry(proxyURL).routing, Timeout: c.HTTP.Timeout, CheckRedirect: checkRedirect}
 	clone.Proxy = proxyURL
 	return &clone
 }
@@ -435,11 +530,16 @@ func cloneHeaders(headers map[string]string) map[string]string {
 	return clone
 }
 
+const maxJSONResponseBytes = 32 << 20
+
 // DecodeJSON reads a response into out, tolerating gzip.
 func DecodeJSON(resp *http.Response, out any) error {
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(body)) > maxJSONResponseBytes {
+		return fmt.Errorf("response body exceeds %d bytes limit", maxJSONResponseBytes)
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("http %d: %s", resp.StatusCode, truncate(body, 500))

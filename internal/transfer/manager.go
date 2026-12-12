@@ -50,6 +50,7 @@ type Manager struct {
 	removed            map[string]bool
 	lastPersist        map[string]progressPersistState
 	onEvent            OnTaskEvent
+	onDownloadBytes    func(userID string, delta int64, limitHit bool)
 	dir                string
 	dirError           error
 	stop               chan struct{}
@@ -573,14 +574,26 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 		t.Verification = "pending"
 	}
 	m.mu.Unlock()
+	var lastVerifyEmit time.Time
+	lastVerifyPct := -1
 	opts.OnVerification = func(done, total int64) {
+		pct := 100
+		if total > 0 {
+			pct = int(done * 100 / total)
+		}
+		now := time.Now()
+		if pct != 100 && pct == lastVerifyPct && now.Sub(lastVerifyEmit) < 250*time.Millisecond {
+			return
+		}
+		if pct != 100 && lastVerifyPct >= 0 && now.Sub(lastVerifyEmit) < 250*time.Millisecond {
+			return
+		}
+		lastVerifyEmit = now
+		lastVerifyPct = pct
 		m.mu.Lock()
 		t.Stage = "verifying"
 		t.Speed = 0
-		t.StageProgress = 100
-		if total > 0 {
-			t.StageProgress = int(done * 100 / total)
-		}
+		t.StageProgress = pct
 		m.mu.Unlock()
 		m.update(t)
 	}
@@ -664,8 +677,21 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 	m.update(t)
 	logging.Info("download started", "task_id", t.ID)
 
+	m.mu.Lock()
+	lastAccounted := t.Downloaded
+	m.mu.Unlock()
+	var pendingReport int64
 	progress := func(p dlengine.Progress) {
 		m.mu.Lock()
+		if p.Downloaded > lastAccounted {
+			pendingReport += p.Downloaded - lastAccounted
+			lastAccounted = p.Downloaded
+		}
+		var flushDelta int64
+		if pendingReport >= 32<<20 {
+			flushDelta = pendingReport
+			pendingReport = 0
+		}
 		t.Stage = ""
 		t.Downloaded = p.Downloaded
 		if p.Total > 0 {
@@ -675,6 +701,9 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 		t.Progress = p.Percent
 		t.Updated = time.Now().Unix()
 		m.mu.Unlock()
+		if flushDelta > 0 {
+			m.reportDownloadBytes(t.UserID, flushDelta, false)
+		}
 		m.update(t)
 	}
 	err := dlengine.Download(ctx, opts, url, t.LocalPath, progress)
@@ -756,6 +785,17 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 	m.mu.Unlock()
 	if hashMismatch && !removed {
 		removeDownloadTemp(t)
+	}
+	m.mu.Lock()
+	if status == "completed" && downloaded > lastAccounted {
+		pendingReport += downloaded - lastAccounted
+		lastAccounted = downloaded
+	}
+	finalDelta := pendingReport
+	pendingReport = 0
+	m.mu.Unlock()
+	if finalDelta > 0 || (status == "failed" && isDailyDownloadLimitError(err)) {
+		m.reportDownloadBytes(t.UserID, finalDelta, status == "failed" && isDailyDownloadLimitError(err))
 	}
 	m.update(t)
 	if status == "failed" {
@@ -940,11 +980,92 @@ func (m *Manager) Prioritize(id string) {
 	}
 }
 
-// ClearCompleted removes completed/canceled tasks.
+// SetDownloadBytesRecorder registers a callback invoked with incremental downloaded
+// byte counts (and whether the provider rejected the download for daily traffic limit).
+func (m *Manager) SetDownloadBytesRecorder(fn func(userID string, delta int64, limitHit bool)) {
+	m.mu.Lock()
+	m.onDownloadBytes = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) reportDownloadBytes(userID string, delta int64, limitHit bool) {
+	if userID == "" || (delta <= 0 && !limitHit) {
+		return
+	}
+	m.mu.Lock()
+	fn := m.onDownloadBytes
+	m.mu.Unlock()
+	if fn != nil {
+		fn(userID, delta, limitHit)
+	}
+}
+
+func isDailyDownloadLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "daily_download_limit") ||
+		strings.Contains(lower, "daily download") ||
+		strings.Contains(lower, "download_limit") ||
+		strings.Contains(lower, "download_quota") ||
+		strings.Contains(lower, "traffic_limit") ||
+		strings.Contains(lower, "need_more_quota") ||
+		strings.Contains(lower, "今日下载流量") ||
+		strings.Contains(lower, "下载流量已达上限")
+}
+
+// ClearCompleted removes completed download tasks only; failed/canceled tasks remain for manual retry.
 func (m *Manager) ClearCompleted() {
-	for _, task := range m.List() {
-		if task.GroupID == "" && (task.Status == "completed" || task.Status == "canceled" || task.Status == "failed") {
-			m.Remove(task.ID)
+	m.persistMu.Lock()
+	m.mu.Lock()
+	finishedParents := make(map[string]bool)
+	var removeIDs []string
+	var tempClean []*model.DownloadTask
+	for id, task := range m.tasks {
+		if task.GroupID == "" && task.Status == "completed" {
+			finishedParents[id] = true
+			removeIDs = append(removeIDs, id)
+		}
+	}
+	if len(removeIDs) == 0 {
+		m.mu.Unlock()
+		m.persistMu.Unlock()
+		return
+	}
+	for id, task := range m.tasks {
+		if task.GroupID != "" && finishedParents[task.GroupID] {
+			removeIDs = append(removeIDs, id)
+		}
+	}
+	for _, id := range removeIDs {
+		if cancel, ok := m.cancels[id]; ok {
+			cancel()
+		}
+		t := m.tasks[id]
+		_, active := m.cancels[id]
+		delete(m.tasks, id)
+		delete(m.lastPersist, id)
+		if active {
+			m.removed[id] = true
+		} else {
+			delete(m.removed, id)
+			if t != nil {
+				tempClean = append(tempClean, t)
+			}
+		}
+	}
+	m.mu.Unlock()
+	if err := m.store.DeleteDownloadTasks(removeIDs); err != nil {
+		logging.Warn("batch download task removal persistence failed", "count", len(removeIDs), "error", err)
+	}
+	m.persistMu.Unlock()
+	for _, t := range tempClean {
+		removeDownloadTemp(t)
+	}
+	if m.onEvent != nil {
+		for _, id := range removeIDs {
+			m.onEvent(TaskEvent{Kind: "download", Task: model.DownloadTask{ID: id, Status: "removed"}})
 		}
 	}
 }

@@ -33,7 +33,12 @@ function splitName(f) {
 
 const replacementPattern = computed(() => {
   const replace = rules.value.replace
-  if (!replace.enable || !replace.search || !replace.chkReg) return null
+  if (!replace.enable || !replace.search) return null
+  if (!replace.chkReg) {
+    if (!replace.chkCase) return null
+    const escaped = replace.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(escaped, replace.chkAll ? 'gi' : 'i')
+  }
   const flags = (replace.chkCase ? 'i' : '') + (replace.chkAll ? 'g' : '')
   try { return new RegExp(replace.search, flags) }
   catch { return false }
@@ -43,7 +48,7 @@ function applyRules(f, idx, pattern) {
   let { base, ext } = splitName(f)
   const r = rules.value
   if (r.replace.enable && r.replace.search) {
-    if (pattern) base = base.replace(pattern, r.replace.newword)
+    if (pattern) base = r.replace.chkReg ? base.replace(pattern, r.replace.newword) : base.replace(pattern, () => r.replace.newword)
     else if (!r.replace.chkReg && r.replace.chkAll) base = base.split(r.replace.search).join(r.replace.newword)
     else if (!r.replace.chkReg) base = base.replace(r.replace.search, r.replace.newword)
   }
@@ -60,13 +65,21 @@ function applyRules(f, idx, pattern) {
 
 const preview = computed(() => {
   let changed = 0
+  let invalidCount = 0
+  let duplicateCount = 0
+  const seen = new Set()
   const pattern = replacementPattern.value
   const names = props.files.map((file, index) => {
     const next = applyRules(file, index, pattern)
+    const clean = next.trim()
+    if (!clean || clean === '.' || clean === '..' || /[\\/]/.test(clean)) invalidCount++
+    const key = clean.toLowerCase()
+    if (seen.has(key)) duplicateCount++
+    else seen.add(key)
     if (next !== file.name) changed++
     return next
   })
-  return { names, changed }
+  return { names, changed, invalidCount, duplicateCount }
 })
 const previewStart = computed(() => Math.max(0, Math.min(previewScrollRow.value, props.files.length - PREVIEW_VISIBLE_ROWS) - PREVIEW_OVERSCAN))
 const previewEnd = computed(() => Math.min(props.files.length, previewStart.value + PREVIEW_VISIBLE_ROWS + PREVIEW_OVERSCAN * 2))
@@ -141,7 +154,9 @@ async function submit() {
       </div>
     </div>
 
-    <p v-if="replacementPattern === false" class="panel-desc" role="alert">查找内容不是有效的正则表达式。</p>
+    <p v-if="replacementPattern === false" class="form-error" role="alert">查找内容不是有效的正则表达式。</p>
+    <p v-else-if="preview.invalidCount" class="form-error" role="alert">存在 {{ preview.invalidCount }} 项空文件名或非法路径字符，请调整规则。</p>
+    <p v-else-if="preview.duplicateCount" class="form-error" role="alert">重命名后存在 {{ preview.duplicateCount }} 处同名冲突，请补充序号或调整规则。</p>
     <div class="rr-preview" role="region" aria-label="重命名预览" tabindex="0" :style="{ '--rr-row-height': PREVIEW_ROW_HEIGHT + 'px' }" @scroll.passive="previewScrollRow = Math.floor($event.currentTarget.scrollTop / PREVIEW_ROW_HEIGHT)">
       <div class="rr-row rr-head"><span>原名称</span><span></span><span>新名称</span></div>
       <div v-if="previewStart" aria-hidden="true" :style="{ height: previewStart * PREVIEW_ROW_HEIGHT + 'px' }"></div>
@@ -156,7 +171,7 @@ async function submit() {
     <template #actions>
       <span class="panel-desc" style="margin-right:auto">{{ preview.changed }} / {{ files.length }} 项将重命名</span>
       <button class="btn" @click="emit('close')">取消</button>
-      <button class="btn primary" :disabled="!preview.changed || replacementPattern === false || busy" @click="submit">{{ busy ? '处理中…' : '应用重命名' }}</button>
+      <button class="btn primary" :disabled="!preview.changed || replacementPattern === false || preview.invalidCount > 0 || preview.duplicateCount > 0 || busy" @click="submit">{{ busy ? '处理中…' : '应用重命名' }}</button>
     </template>
   </Modal>
 </template>

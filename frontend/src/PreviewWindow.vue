@@ -1,8 +1,9 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import PlayerPanel from './components/PlayerPanel.vue'
-import PreviewModal from './components/PreviewModal.vue'
+import { ref, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { EventsOn, WindowHide } from '../wailsjs/runtime/runtime'
+
+const PlayerPanel = defineAsyncComponent(() => import('./components/PlayerPanel.vue'))
+const PreviewModal = defineAsyncComponent(() => import('./components/PreviewModal.vue'))
 
 const props = defineProps({ seed: { type: Object, required: true } })
 const file = ref(props.seed.file)

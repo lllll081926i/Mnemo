@@ -32,12 +32,13 @@ func TestExistingLinkAppliesPublicAndNoExpirationSettings(t *testing.T) {
 		case "/sharing/modify_shared_link_settings":
 			modified = true
 			var body struct {
-				Settings map[string]any `json:"settings"`
+				RemoveExpiration bool           `json:"remove_expiration"`
+				Settings         map[string]any `json:"settings"`
 			}
 			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if body.Settings["remove_expiration"] != true || body.Settings["requested_visibility"] != "public" {
+			if !body.RemoveExpiration || body.Settings["requested_visibility"] != "public" {
 				t.Fatalf("沿用了旧链接的设置: %+v", body)
 			}
 			return dropboxResponse(request, http.StatusOK, `{"url":"https://www.dropbox.com/s/old"}`), nil

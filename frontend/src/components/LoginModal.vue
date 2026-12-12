@@ -626,7 +626,7 @@ async function sendPan189Sms() {
       errorText.value = '请输入图形验证码后重新获取短信验证码'
     } else {
       startSmsCountdown()
-      errorText.value = '短信验证码已发送'
+      emit('toast', '短信验证码已发送', 'success')
     }
   } catch (e) {
     if (!loginModalDisposed && requestVersion === smsContextVersion && providerId.value === attemptProvider) errorText.value = friendlyLoginError(e, '发送短信验证码')

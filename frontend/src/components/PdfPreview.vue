@@ -1,9 +1,13 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import pdfWorkerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
+import { useReaderChrome, shouldToggleReaderChrome } from '../player/reader-chrome'
 
 const props = defineProps({ url: String, file: Object })
+const readerChrome = useReaderChrome()
+const chromeVisible = computed(() => !readerChrome || readerChrome.visible.value || loading.value || !!error.value || passwordRequired.value)
+const darkInvert = ref(false)
 const stage = ref(null)
 const content = ref(null)
 const loading = ref(true)
@@ -25,6 +29,45 @@ let disposed = false
 let stageObserver = null
 let fitFrame = null
 let fittedWidth = null
+let pageSaveTimer = null
+let pointerStart = null
+
+const PDF_CURSOR_KEY = 'mnemo.pdf.page.v1'
+function readSavedPage() {
+  const id = props.file?.file_id
+  if (!id) return 1
+  try {
+    const map = JSON.parse(localStorage.getItem(PDF_CURSOR_KEY) || '{}')
+    const saved = Number(map[id])
+    return Number.isInteger(saved) && saved > 1 ? saved : 1
+  } catch { return 1 }
+}
+function saveCurrentPage(num) {
+  const id = props.file?.file_id
+  if (!id || !pages.value) return
+  clearTimeout(pageSaveTimer)
+  pageSaveTimer = setTimeout(() => {
+    try {
+      const map = JSON.parse(localStorage.getItem(PDF_CURSOR_KEY) || '{}')
+      if (num <= 1) delete map[id]
+      else map[id] = num
+      const keys = Object.keys(map)
+      if (keys.length > 100) delete map[keys[0]]
+      localStorage.setItem(PDF_CURSOR_KEY, JSON.stringify(map))
+    } catch { /* ignore */ }
+  }, 400)
+}
+function onStagePointerDown(event) {
+  if (event.button === 0) pointerStart = { x: event.clientX, y: event.clientY }
+}
+function onStageClick(event) {
+  if (pointerStart && Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 6) {
+    pointerStart = null
+    return
+  }
+  pointerStart = null
+  if (readerChrome && shouldToggleReaderChrome(event)) readerChrome.toggle()
+}
 
 function cancelFit() {
   if (fitFrame !== null) cancelAnimationFrame(fitFrame)
@@ -90,9 +133,18 @@ async function openPDF() {
       activeViewer.scrollMode = ScrollMode.VERTICAL
       if (fitWidth.value) applyFit()
       else activeViewer.currentScaleValue = zoom.value
+      const savedPage = readSavedPage()
+      if (savedPage > 1 && savedPage <= pages.value) {
+        activeViewer.currentPageNumber = savedPage
+        pageNumber.value = savedPage
+      }
       loading.value = false
     })
-    eventBus.on('pagechanging', event => { if (isCurrent()) pageNumber.value = event.pageNumber })
+    eventBus.on('pagechanging', event => {
+      if (!isCurrent()) return
+      pageNumber.value = event.pageNumber
+      saveCurrentPage(event.pageNumber)
+    })
     eventBus.on('scalechanging', event => { if (isCurrent()) zoom.value = event.scale })
     eventBus.on('pagerendered', event => {
       if (isCurrent() && event.error && event.error.name !== 'RenderingCancelledException') {
@@ -100,7 +152,9 @@ async function openPDF() {
         loading.value = false
       }
     })
-    loadingTask = getDocument({ url: props.url, rangeChunkSize: 256 * 1024, disableAutoFetch: true, disableStream: true, useSystemFonts: true })
+    // 中小型 PDF (<=24MB) 开启后台预取提升翻页连贯性；大文件按 512KB Range 分块降低 RTT
+    const allowAutoFetch = Number(props.file?.size || 0) > 0 && Number(props.file?.size || 0) <= 24 * 1024 * 1024
+    loadingTask = getDocument({ url: props.url, rangeChunkSize: 512 * 1024, disableAutoFetch: !allowAutoFetch, disableStream: !allowAutoFetch, useSystemFonts: true })
     loadingTask.onPassword = (update, reason) => {
       if (!isCurrent()) return
       passwordUpdater = update
@@ -156,6 +210,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  clearTimeout(pageSaveTimer)
   stageObserver?.disconnect()
   window.removeEventListener('resize', fitOnResize)
   ++openSequence
@@ -164,8 +219,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="document-viewer">
-    <div class="document-toolbar">
+  <div class="document-viewer" :class="{ 'chrome-hidden': !chromeVisible }">
+    <div class="document-toolbar" :class="{ hidden: !chromeVisible }">
       <strong>PDF 预览</strong>
       <div v-if="pages" class="document-controls">
         <form class="pdf-page-jump" @submit.prevent="submitPage">
@@ -176,10 +231,11 @@ onBeforeUnmount(() => {
         <button class="btn sm" aria-label="缩小 PDF" @click="changeZoom(-.25)">−</button>
         <button class="btn sm" :aria-pressed="fitWidth" @click="fitPageWidth">适合宽度</button>
         <button class="btn sm" aria-label="放大 PDF" @click="changeZoom(.25)">＋</button>
+        <button class="btn sm" :aria-pressed="darkInvert" title="切换暗色护眼反色阅读" @click="darkInvert = !darkInvert">{{ darkInvert ? '还原纸色' : '夜间护眼' }}</button>
       </div>
     </div>
     <div class="document-body">
-      <div ref="stage" class="pdf-stage" aria-label="PDF 连续页面"><div ref="content" class="pdfViewer"></div></div>
+      <div ref="stage" class="pdf-stage" :class="{ 'pdf-dark-invert': darkInvert }" aria-label="PDF 连续页面" @pointerdown="onStagePointerDown" @click="onStageClick"><div ref="content" class="pdfViewer"></div></div>
       <div v-if="passwordRequired" class="document-state">
         <form @submit.prevent="submitPassword"><label>请输入 PDF 密码</label><input v-model="password" class="input" type="password" autofocus /><button class="btn primary sm" type="submit">解锁</button></form>
         <span v-if="error">{{ error }}</span>
@@ -191,8 +247,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.document-viewer { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.document-toolbar { min-height: 48px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border-light); background: var(--bg-surface); }
+.document-viewer { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.document-toolbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 4;
+  min-height: 46px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--border-light); background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+.document-toolbar.hidden { opacity: 0; transform: translateY(-100%); pointer-events: none; }
 .document-toolbar strong { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .document-controls { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .document-divider { width: 1px; height: 20px; margin: 0 4px; background: var(--border-light); }
@@ -202,7 +265,9 @@ onBeforeUnmount(() => {
 .document-body { position: relative; flex: 1; min-height: 0; }
 .document-state { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; color: var(--text-secondary); background: var(--bg-base); font-size: 13px; }
 .document-state form { display: flex; align-items: center; gap: 8px; }
-.pdf-stage { position: absolute; inset: 0; overflow: auto; padding: 16px 0; background: var(--bg-base); }
+.pdf-stage { position: absolute; inset: 0; overflow: auto; padding: 20px 0 32px; background: var(--bg-base); }
+.pdf-stage.pdf-dark-invert .pdfViewer :deep(.page) { filter: invert(0.88) hue-rotate(180deg); }
 .pdfViewer :deep(.page) { box-shadow: var(--shadow-md); }
 @media (max-width: 600px) { .document-toolbar { flex-wrap: wrap; } .document-controls { justify-content: flex-start; } }
+@media (prefers-reduced-motion: reduce) { .document-toolbar { transition: none; } }
 </style>

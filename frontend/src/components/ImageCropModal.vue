@@ -40,11 +40,23 @@ function onImageLoad(e) {
   resetToFit()
 }
 
+function clampPos(x, y) {
+  const halfW = (naturalW.value * currentScale.value) / 2
+  const halfH = (naturalH.value * currentScale.value) / 2
+  const limitX = Math.max(CROP_SIZE / 2, halfW + CROP_SIZE / 2 - 24)
+  const limitY = Math.max(CROP_SIZE / 2, halfH + CROP_SIZE / 2 - 24)
+  return {
+    x: Math.max(-limitX, Math.min(limitX, x)),
+    y: Math.max(-limitY, Math.min(limitY, y)),
+  }
+}
+
 function onWheel(e) {
   e.preventDefault()
   const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12
   const nextZoom = Math.min(4, Math.max(0.4, Number((userZoom.value * factor).toFixed(3))))
   userZoom.value = nextZoom
+  pos.value = clampPos(pos.value.x, pos.value.y)
 }
 
 function onPointerDown(e) {
@@ -54,10 +66,10 @@ function onPointerDown(e) {
   dragStart = { x: e.clientX, y: e.clientY, posX: pos.value.x, posY: pos.value.y }
   const onMove = (ev) => {
     if (!isDragging.value) return
-    pos.value = {
-      x: dragStart.posX + (ev.clientX - dragStart.x),
-      y: dragStart.posY + (ev.clientY - dragStart.y),
-    }
+    pos.value = clampPos(
+      dragStart.posX + (ev.clientX - dragStart.x),
+      dragStart.posY + (ev.clientY - dragStart.y),
+    )
   }
   const onUp = () => {
     isDragging.value = false
@@ -148,9 +160,7 @@ function cropAndConfirm() {
 
       <!-- 调节控制条 -->
       <div class="crop-controls">
-        <button class="icon-btn sm" title="缩小" :disabled="userZoom <= 0.4" @click="userZoom = Math.max(0.4, Number((userZoom / 1.2).toFixed(2)))">
-          <UiIcon name="minimize" :size="13" />
-        </button>
+        <button class="btn sm" type="button" title="缩小" aria-label="缩小" :disabled="userZoom <= 0.4" @click="userZoom = Math.max(0.4, Number((userZoom / 1.2).toFixed(2)))">−</button>
         <input
           type="range"
           min="0.4"
@@ -158,11 +168,10 @@ function cropAndConfirm() {
           step="0.05"
           v-model.number="userZoom"
           class="crop-slider"
+          aria-label="缩放比例"
         />
-        <button class="icon-btn sm" title="放大" :disabled="userZoom >= 4" @click="userZoom = Math.min(4, Number((userZoom * 1.2).toFixed(2)))">
-          <UiIcon name="plus" :size="13" />
-        </button>
-        <button class="btn sm" title="还原为适应全图" @click="resetToFit">适应全图</button>
+        <button class="btn sm" type="button" title="放大" aria-label="放大" :disabled="userZoom >= 4" @click="userZoom = Math.min(4, Number((userZoom * 1.2).toFixed(2)))">＋</button>
+        <button class="btn sm" type="button" title="还原为适应全图" @click="resetToFit">适应全图</button>
       </div>
     </div>
 
@@ -187,7 +196,14 @@ function cropAndConfirm() {
   position: relative;
   width: 240px;
   height: 240px;
-  background: #08080a;
+  background-color: var(--bg-subtle);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--border-light) 45%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--border-light) 45%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--border-light) 45%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--border-light) 45%, transparent) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   border-radius: var(--radius-md);
   overflow: hidden;
   display: flex;
@@ -196,7 +212,7 @@ function cropAndConfirm() {
   user-select: none;
   touch-action: none;
   cursor: grab;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-light);
 }
 .crop-stage.grabbing { cursor: grabbing; }
 .crop-img-layer {
@@ -221,12 +237,12 @@ function cropAndConfirm() {
   align-items: center;
   justify-content: center;
 }
-/* 裁剪视口高亮盒：周边暗化 + 虚线高光框 */
+/* 裁剪视口高亮盒：使用有限阴影替代 9999px 大纹理 */
 .crop-hole {
   width: 180px;
   height: 180px;
   border-radius: 12px;
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.58), inset 0 0 0 1.5px rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 120px rgba(0, 0, 0, 0.45), inset 0 0 0 1.5px rgba(255, 255, 255, 0.9);
 }
 .crop-controls {
   display: flex;

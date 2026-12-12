@@ -396,6 +396,7 @@ func (a *App) startup(ctx context.Context) {
 		logging.Error("download manager initialization failed", "error", err)
 		panic(fmt.Errorf("download manager: %w", err))
 	}
+	downloads.SetDownloadBytesRecorder(a.recordAccountDownloadBytes)
 	a.stateMu.Lock()
 	a.dl = downloads
 	a.stateMu.Unlock()
@@ -497,6 +498,7 @@ func (a *App) Shutdown(ctx context.Context) {
 		if imageCache != nil {
 			imageCache.Close()
 		}
+		a.quitTray()
 		logging.Info("application shutdown completed", "duration", logging.Duration(shutdownAt))
 		logging.Close()
 	})
@@ -750,7 +752,9 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 		return nil, err
 	}
 	a.expiredAccounts.Delete(acc.UserID)
-	a.markAccountRefreshSuccess(acc.UserID)
+	if acc.Usage != nil && acc.Usage.Status == "available" {
+		a.markAccountRefreshSuccess(acc.UserID)
+	}
 	logging.Info("provider login completed", "provider", provider, "account_id", redactID(accountID), "duration", logging.Duration(started))
 	a.emit("account:changed", acc)
 	return acc, nil
@@ -782,6 +786,7 @@ func (a *App) SaveMountedAccount(provider string, conn model.ConnConfig) (*model
 		DriveID: model.BuildDriveID(provider, accountID),
 		Token:   tok,
 	}
+	syncAccountUsage(acc)
 	st, err := a.storeOrError()
 	if err != nil {
 		return nil, err
@@ -837,6 +842,7 @@ func (a *App) ReconnectMountedAccount(userID, accessKey, secret, sessionToken st
 func (a *App) finishReauthorization(account *model.Account) *model.Account {
 	syncAccountUsage(account)
 	a.expiredAccounts.Delete(account.UserID)
+	a.markAccountRefreshSuccess(account.UserID)
 	a.emit("account:changed", account)
 	return account
 }
@@ -966,6 +972,67 @@ func (a *App) ListAccounts() []*model.Account {
 	return list
 }
 
+func todayDateKey() string {
+	return time.Now().Format("2006-01-02")
+}
+
+func defaultDailyDownloadLimit(acc *model.Account) int64 {
+	if acc == nil || acc.Token == nil {
+		return 0
+	}
+	if acc.Token.DailyDownloadLimit > 0 {
+		return acc.Token.DailyDownloadLimit
+	}
+	// PikPak 免费账号（无 VIP 且总空间 < 1 TB）每日下载流量限额 20 GB；VIP 账号不设限。
+	if acc.Provider() == model.ProviderPikpak && strings.TrimSpace(acc.Token.VIPName) == "" && acc.Token.TotalSize < 1<<40 {
+		return 20 << 30
+	}
+	return 0
+}
+
+var downloadQuotaMu sync.Mutex
+
+func (a *App) recordAccountDownloadBytes(userID string, delta int64, limitHit bool) {
+	if a == nil || strings.TrimSpace(userID) == "" || (delta <= 0 && !limitHit) {
+		return
+	}
+	st, err := a.storeOrError()
+	if err != nil {
+		return
+	}
+	downloadQuotaMu.Lock()
+	defer downloadQuotaMu.Unlock()
+	acc, err := st.GetAccount(userID)
+	if err != nil || acc == nil || acc.Token == nil {
+		return
+	}
+	limit := defaultDailyDownloadLimit(acc)
+	if limit <= 0 {
+		return
+	}
+	today := todayDateKey()
+	if acc.Token.DailyDownloadDate != today {
+		acc.Token.DailyDownloadDate = today
+		acc.Token.DailyDownloadUsed = 0
+	}
+	acc.Token.DailyDownloadLimit = limit
+	if delta > 0 {
+		acc.Token.DailyDownloadUsed += delta
+	}
+	if limitHit && acc.Token.DailyDownloadUsed < limit {
+		acc.Token.DailyDownloadUsed = limit
+	}
+	if acc.Token.DailyDownloadUsed > limit {
+		acc.Token.DailyDownloadUsed = limit
+	}
+	syncAccountUsage(acc)
+	if err := st.SaveAccount(acc); err != nil {
+		logging.Warn("daily download quota persistence failed", "account_id", redactID(userID), "error", err)
+		return
+	}
+	a.emit("account:changed", acc)
+}
+
 func syncAccountUsage(acc *model.Account) {
 	if acc == nil {
 		return
@@ -976,15 +1043,42 @@ func syncAccountUsage(acc *model.Account) {
 	} else {
 		acc.FamilyUsage = nil
 	}
+	if dailyLimit := defaultDailyDownloadLimit(acc); dailyLimit > 0 {
+		today := todayDateKey()
+		used := int64(0)
+		if acc.Token.DailyDownloadDate == today && acc.Token.DailyDownloadUsed > 0 {
+			used = min(acc.Token.DailyDownloadUsed, dailyLimit)
+		}
+		desc := "免费账号每日下载限额（00:00 重置）"
+		if used >= dailyLimit {
+			desc = "今日免费下载额度已用完，请明日重试或升级会员"
+		}
+		acc.DownloadQuota = &model.Quota{
+			Type:        "daily_download",
+			Status:      "available",
+			Size:        dailyLimit,
+			SizeStr:     model.FormatBytes(dailyLimit),
+			Used:        used,
+			UsedStr:     model.FormatBytes(used),
+			Description: desc,
+		}
+	} else {
+		acc.DownloadQuota = nil
+	}
 	if acc.Usage == nil {
 		acc.Usage = &model.Quota{Type: "account", Status: "unknown"}
 	}
-	if acc.Provider() == model.ProviderLanzou {
+	if acc.Provider() == model.ProviderLanzou || (acc.Token != nil && acc.Token.QuotaUnlimited) {
 		acc.Usage.Type = "unlimited"
 		acc.Usage.Size = 0
 		acc.Usage.SizeStr = ""
-		acc.Usage.Used = 0
-		acc.Usage.UsedStr = ""
+		if acc.Token != nil && acc.Token.UsedSize > 0 {
+			acc.Usage.Used = acc.Token.UsedSize
+			acc.Usage.UsedStr = model.FormatBytes(acc.Token.UsedSize)
+		} else {
+			acc.Usage.Used = 0
+			acc.Usage.UsedStr = ""
+		}
 		acc.Usage.Status = "available"
 		acc.Usage.Description = "无限空间"
 		return
@@ -1003,7 +1097,7 @@ func syncAccountUsage(acc *model.Account) {
 	}
 	total := acc.Token.TotalSize
 	used := acc.Token.UsedSize
-	if used <= 0 && acc.Token.FreeSize >= 0 && acc.Token.FreeSize < total {
+	if used <= 0 && acc.Token.FreeSize > 0 && acc.Token.FreeSize < total {
 		used = total - acc.Token.FreeSize
 	}
 	if used < 0 {
@@ -1824,6 +1918,7 @@ func (a *App) cachedPreviewFileURL(userID, driveID string, file model.File, kind
 	if err != nil {
 		return "", err
 	}
+	defer mediaProxy.ReleaseSessionURL(source)
 	path, err := cache.Fetch(context.Background(), key, source)
 	if err != nil {
 		return "", err

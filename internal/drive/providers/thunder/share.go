@@ -24,12 +24,22 @@ func shareExpirationDays(value string) (int, error) {
 	if err != nil {
 		expires, parseErr := time.Parse(time.RFC3339, value)
 		if parseErr != nil {
-			expires, parseErr = time.Parse("2006-01-02", value)
+			for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+				if parsed, lerr := time.ParseInLocation(layout, value, time.Local); lerr == nil {
+					expires, parseErr = parsed, nil
+					break
+				}
+			}
 		}
 		if parseErr != nil || !expires.After(time.Now()) {
 			return 0, errors.New("迅雷分享有效期格式无效或已过期")
 		}
-		days = int((time.Until(expires) + 24*time.Hour - 1) / (24 * time.Hour))
+		remaining := time.Until(expires)
+		if remaining <= 7*24*time.Hour+5*time.Minute && remaining > 7*24*time.Hour {
+			days = 7
+		} else {
+			days = int((remaining + 24*time.Hour - 1) / (24 * time.Hour))
+		}
 	}
 	if days < 1 || days > 7 {
 		return 0, errors.New("迅雷分享仅支持永久或 1–7 天有效期")

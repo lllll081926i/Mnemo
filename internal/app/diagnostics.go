@@ -106,6 +106,9 @@ func (a *App) RunDiagnostics(userID, driveID string, network bool) (*DiagnosticR
 		root, rootErr := drive.RootID(userID, driveID)
 		if rootErr == nil {
 			_, rootErr = drive.ListDirPageContext(ctx, userID, driveID, root, "", nil)
+			if errors.Is(rootErr, drive.ErrNotImplemented) {
+				_, rootErr = drive.ListDirContext(ctx, userID, driveID, root, nil)
+			}
 		}
 		if rootErr != nil {
 			issue := drive.DescribeOperationError(rootErr)

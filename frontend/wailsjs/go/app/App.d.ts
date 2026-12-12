@@ -30,8 +30,6 @@ export function CancelUpdate():Promise<boolean>;
 
 export function CancelUpload(arg1:string):Promise<void>;
 
-export function RemoveUpload(arg1:string):Promise<void>;
-
 export function CheckUpdate():Promise<app.CheckUpdateResult>;
 
 export function ClearCache():Promise<void>;
@@ -208,6 +206,8 @@ export function RemoveDownload(arg1:string):Promise<void>;
 
 export function RemoveFavorite(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function RemoveUpload(arg1:string):Promise<void>;
+
 export function RenameBatch(arg1:string,arg2:string,arg3:Array<drive.FileRef>,arg4:Array<string>):Promise<Array<drive.RenameResult>>;
 
 export function RenameFile(arg1:string,arg2:string,arg3:string,arg4:string):Promise<drive.RenameResult>;
@@ -239,6 +239,8 @@ export function RunSync(arg1:string):Promise<void>;
 export function RunSyncPlan(arg1:string,arg2:string,arg3:Record<string, string>):Promise<void>;
 
 export function SaveCloudTextFile(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<void>;
+
+export function SaveCloudTextFileWithEncoding(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<void>;
 
 export function SaveDirectoryCache(arg1:string,arg2:Array<model.File>):Promise<void>;
 

@@ -12,3 +12,5 @@ func (a *App) WatchShowRequests() {}
 func TrayAvailable() bool { return false }
 
 func (a *App) SetupTray([]byte) {}
+
+func (a *App) quitTray() {}

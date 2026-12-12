@@ -124,11 +124,32 @@ func ReloadToken(c Context) error {
 // as a final safeguard for callers that do not need immediate persistence.
 func PersistToken(c Context) error { return persistToken(c) }
 
+func tokenReplacedInStore(c Context) bool {
+	if tokenResolver == nil || c.TokenSnapshot == nil || strings.TrimSpace(c.UserID) == "" {
+		return false
+	}
+	latest, err := tokenResolver(c.UserID, c.DriveID)
+	if err != nil || latest == nil {
+		return false
+	}
+	if latest.AccessToken != "" && latest.AccessToken != c.TokenSnapshot.AccessToken {
+		return true
+	}
+	if latest.RefreshToken != "" && latest.RefreshToken != c.TokenSnapshot.RefreshToken {
+		return true
+	}
+	return false
+}
+
 func withTokenPersist(opErr error, c Context) error {
 	opErr = classifyCodedAuthenticationError(opErr)
 	result := errors.Join(opErr, persistToken(c))
 	if opErr != nil && operationErrorHandler != nil {
-		operationErrorHandler(c.UserID, c.DriveID, opErr)
+		// 若账号在本次请求途中已被重新登录或并发刷新成新凭据，忽略陈旧请求的 401，
+		// 避免把刚登录成功的有效账号误标为 reauth_required。
+		if !errors.Is(opErr, ErrUnauthorized) || !tokenReplacedInStore(c) {
+			operationErrorHandler(c.UserID, c.DriveID, opErr)
+		}
 	}
 	return result
 }

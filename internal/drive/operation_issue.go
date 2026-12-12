@@ -37,6 +37,18 @@ func DescribeOperationError(err error) *model.OperationIssue {
 	case errors.Is(err, ErrNotImplemented):
 		issue.Code, issue.Message, issue.Action = "UNSUPPORTED", "当前网盘不支持此操作", "inspect_capability"
 	default:
+		lowerErr := strings.ToLower(err.Error())
+		if strings.Contains(lowerErr, "daily_download_limit") ||
+			strings.Contains(lowerErr, "daily download") ||
+			strings.Contains(lowerErr, "download_limit") ||
+			strings.Contains(lowerErr, "download quota") ||
+			strings.Contains(lowerErr, "traffic_limit") ||
+			strings.Contains(lowerErr, "need_more_quota") ||
+			strings.Contains(lowerErr, "今日下载流量") ||
+			strings.Contains(lowerErr, "下载流量已达上限") {
+			issue.Code, issue.Message, issue.Action = "DAILY_DOWNLOAD_LIMIT", "免费账号今日下载流量已达上限（20 GB/天），请明日重试或升级会员", "wait"
+			return issue
+		}
 		var delayed interface{ RetryAfter() time.Duration }
 		var status interface{ HTTPStatusCode() int }
 		var network net.Error

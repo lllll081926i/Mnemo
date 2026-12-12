@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mnemo-go/internal/drive"
@@ -33,6 +34,13 @@ const (
 	maxErrorBodyBytes = 8 * 1024
 	maxErrorDetailLen = 200
 )
+
+var dropboxChunkPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, sessionChunkSize)
+		return &buf
+	},
+}
 
 const providerID = model.ProviderDropbox
 
@@ -413,8 +421,7 @@ func (c *client) listSharedLinks(ctx context.Context, path string) ([]sharedLink
 		endpoint := "/sharing/list_shared_links"
 		body := map[string]any{"path": path, "direct_only": true}
 		if cursor != "" {
-			endpoint = "/sharing/list_shared_links/continue"
-			body = map[string]any{"cursor": cursor}
+			body["cursor"] = cursor
 		}
 		var page sharedLinksPage
 		if err := c.rpc(ctx, endpoint, body, &page); err != nil {
@@ -432,11 +439,31 @@ func (c *client) listSharedLinks(ctx context.Context, path string) ([]sharedLink
 	}
 }
 
+func normalizeDropboxShareExpiration(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "0" || value == "-1" {
+		return "", nil
+	}
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t.UTC().Format("2006-01-02T15:04:05Z"), nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05Z"), nil
+		}
+	}
+	return "", errors.New("dropbox: 分享有效期格式无效")
+}
+
 // CreateSharedLink creates or reuses a public share link for a path.
 func (c *client) CreateSharedLink(ctx context.Context, path, expiration, password string) (*model.ShareItem, error) {
+	normalizedExp, expErr := normalizeDropboxShareExpiration(expiration)
+	if expErr != nil {
+		return nil, expErr
+	}
 	settings := map[string]any{"requested_visibility": "public"}
-	if expiration != "" {
-		settings["expires"] = expiration
+	if normalizedExp != "" {
+		settings["expires"] = normalizedExp
 	}
 	if password != "" {
 		settings["requested_visibility"] = "password"
@@ -446,7 +473,7 @@ func (c *client) CreateSharedLink(ctx context.Context, path, expiration, passwor
 	var link sharedLinkMetadata
 	err := c.rpc(ctx, "/sharing/create_shared_link_with_settings", body, &link)
 	if err != nil {
-		if !strings.Contains(err.Error(), "shared_link_already_exists/") {
+		if !strings.Contains(err.Error(), "shared_link_already_exists") {
 			return nil, err
 		}
 		// fall back to listing existing links and modifying
@@ -455,10 +482,11 @@ func (c *client) CreateSharedLink(ctx context.Context, path, expiration, passwor
 			if link.URL == "" {
 				return nil, err
 			}
-			if expiration == "" {
-				settings["remove_expiration"] = true
-			}
 			mod := map[string]any{"url": link.URL, "settings": settings}
+			if normalizedExp == "" {
+				// Dropbox API v2 requires remove_expiration at the top level, not inside settings.
+				mod["remove_expiration"] = true
+			}
 			var modified sharedLinkMetadata
 			if modifyErr := c.rpc(ctx, "/sharing/modify_shared_link_settings", mod, &modified); modifyErr != nil {
 				return nil, fmt.Errorf("dropbox: 修改已有分享设置失败: %w", modifyErr)
@@ -612,7 +640,9 @@ func (c *client) UploadSession(ctx context.Context, dc drive.Context, f *os.File
 			drive.ClearUploadSession(key)
 			return nil
 		}
-		buf := make([]byte, sessionChunkSize)
+		bufPtr := dropboxChunkPool.Get().(*[]byte)
+		buf := *bufPtr
+		defer dropboxChunkPool.Put(bufPtr)
 		for pos < size {
 			if ui != nil && ui.IsUploadStopRequested() {
 				return errors.New("已暂停")
@@ -1017,16 +1047,33 @@ func fetchDropboxProfile(ctx context.Context, accessToken string, tok *model.Tok
 	var space struct {
 		Used       int64 `json:"used"`
 		Allocation *struct {
-			Allocated int64 `json:"allocated"`
+			Tag                      string `json:".tag"`
+			Allocated                int64  `json:"allocated"`
+			Used                     int64  `json:"used"`
+			UserWithinTeamAllocated  int64  `json:"user_within_team_space_allocated"`
+			UserWithinTeamUsedCached int64  `json:"user_within_team_space_used_cached"`
 		} `json:"allocation"`
 	}
 	if err := cl.rpc(ctx, "/users/get_space_usage", nil, &space); err == nil {
-		tok.UsedSize = space.Used
+		used := space.Used
+		total := int64(0)
 		if space.Allocation != nil {
-			tok.TotalSize = space.Allocation.Allocated
-			if tok.TotalSize > tok.UsedSize {
-				tok.FreeSize = tok.TotalSize - tok.UsedSize
+			total = space.Allocation.Allocated
+			if space.Allocation.Tag == "team" {
+				if space.Allocation.UserWithinTeamAllocated > 0 {
+					total = space.Allocation.UserWithinTeamAllocated
+					if space.Allocation.UserWithinTeamUsedCached > 0 {
+						used = space.Allocation.UserWithinTeamUsedCached
+					}
+				} else if space.Allocation.Used > 0 {
+					used = space.Allocation.Used
+				}
 			}
+		}
+		if total > 0 {
+			tok.TotalSize = total
+			tok.UsedSize = max(0, used)
+			tok.FreeSize = max(0, tok.TotalSize-tok.UsedSize)
 		}
 	}
 }

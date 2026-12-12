@@ -1048,20 +1048,41 @@ func (c *client) Copy(ctx context.Context, scope Scope, fileID, toParentID, toDr
 	}, nil)
 }
 
+func normalizeAliOpenShareExpiration(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "0" || value == "-1" {
+		return "", nil
+	}
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t.UTC().Format(time.RFC3339), nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return t.UTC().Format(time.RFC3339), nil
+		}
+	}
+	return "", errors.New("阿里云盘分享有效期格式无效")
+}
+
 // CreateShare creates a share link.
 func (c *client) CreateShare(ctx context.Context, scope Scope, fileIDs []string, shareName, expiration, password string) (*model.ShareItem, error) {
+	normalizedExp, expErr := normalizeAliOpenShareExpiration(expiration)
+	if expErr != nil {
+		return nil, expErr
+	}
 	body := map[string]any{
 		"drive_id":     c.scopedDriveID(scope),
 		"file_id_list": fileIDs,
 		"share_name":   shareName,
 		"share_pwd":    password,
-		"expiration":   expiration,
+		"expiration":   normalizedExp,
 		"description":  shareName,
 	}
 	var share struct {
 		ShareID    string `json:"share_id"`
 		ShareURL   string `json:"share_url"`
 		ShareMsg   string `json:"share_msg"`
+		SharePwd   string `json:"share_pwd"`
 		Expiration string `json:"expiration"`
 		Status     string `json:"status"`
 		DriveID    string `json:"drive_id"`
@@ -1080,10 +1101,18 @@ func (c *client) CreateShare(ctx context.Context, scope Scope, fileIDs []string,
 	if strings.TrimSpace(share.ShareURL) == "" && strings.TrimSpace(share.ShareID) != "" {
 		share.ShareURL = "https://www.alipan.com/s/" + share.ShareID
 	}
+	resolvedPwd := strings.TrimSpace(share.SharePwd)
+	if resolvedPwd == "" {
+		resolvedPwd = password
+	}
+	resolvedExp := strings.TrimSpace(share.Expiration)
+	if resolvedExp == "" {
+		resolvedExp = normalizedExp
+	}
 	return &model.ShareItem{
 		ShareID: share.ShareID, ShareURL: share.ShareURL, ShareMsg: share.ShareMsg,
-		Expiration: share.Expiration, Status: share.Status, DriveID: share.DriveID,
-		ShareName: shareName, SharePwd: password,
+		Expiration: resolvedExp, Status: share.Status, DriveID: share.DriveID,
+		ShareName: shareName, SharePwd: resolvedPwd,
 	}, nil
 }
 
@@ -1476,10 +1505,10 @@ func parseAliOpenSpaceInfo(raw json.RawMessage) (used, total int64) {
 	}
 	used, usedOK := aliOpenInt64(response.PersonalSpaceInfo, "used_size", "usedSize", "used")
 	total, totalOK := aliOpenInt64(response.PersonalSpaceInfo, "total_size", "totalSize", "total")
-	if !usedOK || !totalOK || total <= 0 {
+	if !totalOK || total <= 0 {
 		return 0, 0
 	}
-	if used < 0 {
+	if !usedOK || used < 0 {
 		used = 0
 	}
 	if used > total {

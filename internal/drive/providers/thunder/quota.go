@@ -27,16 +27,25 @@ func (cl *client) refreshQuota(ctx context.Context) error {
 		Quota *struct {
 			Limit *quotaBytes `json:"limit"`
 			Usage *quotaBytes `json:"usage"`
+			Used  *quotaBytes `json:"used"`
 		} `json:"quota"`
 	}
 	if err := cl.request(ctx, http.MethodGet, "/about", nil, &result); err != nil {
 		return err
 	}
-	if result.Quota == nil || result.Quota.Limit == nil || result.Quota.Usage == nil || *result.Quota.Limit <= 0 {
-		return errors.New("迅雷容量响应缺少有效的总容量或已用容量")
+	if result.Quota == nil || result.Quota.Limit == nil || *result.Quota.Limit <= 0 {
+		return errors.New("迅雷容量响应缺少有效的总容量")
 	}
+	usedVal := result.Quota.Usage
+	if usedVal == nil {
+		usedVal = result.Quota.Used
+	}
+	if usedVal == nil {
+		return errors.New("迅雷容量响应缺少有效的已用容量")
+	}
+	used := max(int64(0), int64(*usedVal))
 	cl.token.TotalSize = int64(*result.Quota.Limit)
-	cl.token.UsedSize = int64(*result.Quota.Usage)
+	cl.token.UsedSize = min(used, cl.token.TotalSize)
 	cl.token.FreeSize = max(0, cl.token.TotalSize-cl.token.UsedSize)
 	cl.changed = true
 	return nil

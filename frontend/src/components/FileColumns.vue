@@ -57,6 +57,25 @@ function onListKey(event, column, columnIndex) {
     case 'End': next = column.files.length - 1; break
     case 'PageUp': next -= page; break
     case 'PageDown': next += page; break
+    case 'ArrowLeft': {
+      if (columnIndex <= 0) return
+      event.preventDefault()
+      const lists = stage.value?.querySelectorAll('.column-list')
+      lists?.[columnIndex - 1]?.focus({ preventScroll: false })
+      return
+    }
+    case 'ArrowRight': {
+      event.preventDefault()
+      const file = column.files[row]
+      if (columnIndex + 1 < props.columns.length) {
+        const lists = stage.value?.querySelectorAll('.column-list')
+        lists?.[columnIndex + 1]?.focus({ preventScroll: false })
+      } else if (file?.isDir) {
+        pendingChildFocus = { parent: list, columnIndex, id: file.file_id }
+        emit('open', columnIndex, file, event)
+      }
+      return
+    }
     case 'Enter': {
       event.preventDefault()
       if (event.repeat) return

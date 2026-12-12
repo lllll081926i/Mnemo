@@ -46,9 +46,11 @@ type previewChildConfig struct {
 // PreviewHost runs in a separate Wails process. All storage and provider work
 // remains in the main process, avoiding competing stores and transfer queues.
 type PreviewHost struct {
-	config  previewChildConfig
-	ctx     context.Context
-	closing atomic.Bool
+	config       previewChildConfig
+	ctx          context.Context
+	closing      atomic.Bool
+	httpClient   *http.Client
+	uploadClient *http.Client
 }
 
 func (h *PreviewHost) Startup(ctx context.Context) {
@@ -82,7 +84,17 @@ func ReadPreviewHost(r io.Reader) (*PreviewHost, error) {
 	if err := json.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&config); err != nil {
 		return nil, err
 	}
-	return &PreviewHost{config: config}, nil
+	transport := &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	return &PreviewHost{
+		config:       config,
+		httpClient:   &http.Client{Timeout: 2 * time.Minute, Transport: transport},
+		uploadClient: &http.Client{Timeout: 31 * time.Minute, Transport: transport},
+	}, nil
 }
 
 func (h *PreviewHost) Config() PreviewWindowSeed { return h.config.Seed }
@@ -106,11 +118,18 @@ func (h *PreviewHost) Invoke(method string, args []json.RawMessage) (json.RawMes
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+h.config.Token)
-	client := &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{Proxy: nil}}
-	if method == "SaveCloudTextFile" {
-		client.Timeout = 31 * time.Minute
+	client := h.httpClient
+	if method == "SaveCloudTextFile" || method == "SaveCloudTextFileWithEncoding" {
+		client = h.uploadClient
 	}
-	defer client.CloseIdleConnections()
+	if client == nil {
+		timeout := 2 * time.Minute
+		if method == "SaveCloudTextFile" || method == "SaveCloudTextFileWithEncoding" {
+			timeout = 31 * time.Minute
+		}
+		client = &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}}
+		defer client.CloseIdleConnections()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("主窗口连接已断开，请重新打开预览")
@@ -132,7 +151,7 @@ func (h *PreviewHost) Invoke(method string, args []json.RawMessage) (json.RawMes
 var previewMethods = map[string]bool{
 	"PreviewURL": true, "CachedPreviewImageURL": true, "CachedPreviewDocumentURL": true, "PinFileSnapshot": true, "PlayVideo": true,
 	"PlayVideoQuality": true, "GetPlayCursor": true, "SavePlayCursor": true,
-	"GetSettings": true, "DownloadFile": true, "SaveCloudTextFile": true,
+	"GetSettings": true, "DownloadFile": true, "SaveCloudTextFile": true, "SaveCloudTextFileWithEncoding": true,
 	"OpenCloudEditor": true, "OpenBrowser": true,
 }
 
@@ -193,7 +212,7 @@ func (a *App) previewInvoke(seed PreviewWindowSeed, call previewCall) (result pr
 	if err != nil {
 		return previewReply{Error: err.Error()}
 	}
-	if call.Method == "SaveCloudTextFile" {
+	if call.Method == "SaveCloudTextFile" || call.Method == "SaveCloudTextFileWithEncoding" {
 		if ctx, ok := a.wailsContext(); ok {
 			runtime.EventsEmit(ctx, "preview:saved", seed.Account.UserID, seed.Account.DriveID)
 		}

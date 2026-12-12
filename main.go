@@ -4,6 +4,7 @@ import (
 	"embed"
 	"os"
 	"runtime"
+	"runtime/debug"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -24,6 +25,9 @@ var appIcon []byte
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--mnemo-preview" {
+		if os.Getenv("GOMEMLIMIT") == "" {
+			debug.SetMemoryLimit(192 << 20)
+		}
 		host, err := app.ReadPreviewHost(os.Stdin)
 		if err != nil {
 			return
@@ -45,6 +49,9 @@ func main() {
 	// 单实例：已有实例时激活其窗口后直接退出
 	if !app.AcquireSingleInstance("Mnemo") {
 		return
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(384 << 20)
 	}
 	application := app.NewApp()
 	application.WatchShowRequests()

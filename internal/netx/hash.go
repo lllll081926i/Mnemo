@@ -12,7 +12,32 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var hashBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 256*1024)
+		return &buf
+	},
+}
+
+var crc64ECMATable = func() [256]uint64 {
+	const poly = 0xC96C5795D7870F42
+	var tbl [256]uint64
+	for i := 0; i < 256; i++ {
+		crc := uint64(i)
+		for j := 0; j < 8; j++ {
+			if crc&1 != 0 {
+				crc = (crc >> 1) ^ poly
+			} else {
+				crc >>= 1
+			}
+		}
+		tbl[i] = crc
+	}
+	return tbl
+}()
 
 // HashKind is a content fingerprint type.
 type HashKind string
@@ -76,7 +101,9 @@ func HashFileWithProgressContext(ctx context.Context, path string, kind HashKind
 			total = info.Size()
 		}
 	}
-	buf := make([]byte, 256*1024)
+	bufPtr := hashBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer hashBufPool.Put(bufPtr)
 	var read int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -117,17 +144,9 @@ func SHA1Hex(data []byte) string {
 // CRC64ECMA computes the ECMA-182 crc64 (used by aliyun) and returns the
 // decimal string form.
 func CRC64ECMA(data []byte) string {
-	const poly = 0xC96C5795D7870F42
-	crc := uint64(0)
+	var crc uint64
 	for _, b := range data {
-		crc ^= uint64(b)
-		for i := 0; i < 8; i++ {
-			if crc&1 != 0 {
-				crc = (crc >> 1) ^ poly
-			} else {
-				crc >>= 1
-			}
-		}
+		crc = crc64ECMATable[byte(crc)^b] ^ (crc >> 8)
 	}
 	return strconv.FormatUint(crc, 10)
 }

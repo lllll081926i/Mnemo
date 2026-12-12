@@ -1,7 +1,10 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useReaderChrome, shouldToggleReaderChrome } from '../player/reader-chrome'
 
 const props = defineProps({ bytes: Object, file: Object })
+const readerChrome = useReaderChrome()
+const chromeVisible = computed(() => !readerChrome || readerChrome.visible.value || loading.value || !!error.value)
 const stage = ref(null)
 const host = ref(null)
 const loading = ref(true)
@@ -17,6 +20,19 @@ let zoomFrame = null
 let zoomRunning = false
 let anchor = null
 let pendingSlide = null
+let pointerStart = null
+
+function onStagePointerDown(event) {
+  if (event.button === 0) pointerStart = { x: event.clientX, y: event.clientY }
+}
+function onStageClick(event) {
+  if (pointerStart && Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 6) {
+    pointerStart = null
+    return
+  }
+  pointerStart = null
+  if (readerChrome && shouldToggleReaderChrome(event)) readerChrome.toggle()
+}
 
 function capturePosition() {
   const viewport = stage.value
@@ -132,8 +148,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="pptx-viewer">
-    <div class="pptx-toolbar"><strong>演示文稿预览</strong>
+  <div class="pptx-viewer" :class="{ 'chrome-hidden': !chromeVisible }">
+    <div class="pptx-toolbar" :class="{ hidden: !chromeVisible }"><strong>演示文稿预览</strong>
       <div v-if="slideCount && !error" class="pptx-controls">
         <form v-if="slideCount > 1" class="pptx-jump" @submit.prevent="jumpToSlide">
           <input v-model="slideDraft" inputmode="numeric" aria-label="跳转到幻灯片页码" placeholder="页码" />
@@ -151,24 +167,31 @@ onBeforeUnmount(() => {
       <div v-if="loading" class="pptx-state" role="status"><span class="spin"></span>正在解析演示文稿…</div>
     </Transition>
     <div v-if="error" class="pptx-state" role="alert">{{ error }}</div>
-    <div ref="stage" class="pptx-stage" role="region" aria-label="幻灯片内容" tabindex="0" :inert="loading || !!error"><div ref="host" class="pptx-host"></div></div>
+    <div ref="stage" class="pptx-stage" role="region" aria-label="幻灯片内容" tabindex="0" :inert="loading || !!error" @pointerdown="onStagePointerDown" @click="onStageClick"><div ref="host" class="pptx-host"></div></div>
   </div>
 </template>
 
 <style scoped>
 .pptx-viewer { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.pptx-toolbar { position: relative; z-index: 3; min-height: 48px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border-light); background: var(--bg-surface); }
+.pptx-toolbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 4;
+  min-height: 46px; padding: 7px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--border-light); background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) var(--motion-ease);
+}
+.pptx-toolbar.hidden { opacity: 0; transform: translateY(-100%); pointer-events: none; }
 .pptx-toolbar strong { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .pptx-controls { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .pptx-jump { display: flex; align-items: center; gap: 4px; }
 .pptx-jump input { width: 54px; padding: 4px 6px; border: 1px solid var(--border-light); border-radius: 6px; background: var(--bg-surface); color: var(--text-primary); }
 .pptx-divider { width: 1px; height: 20px; background: var(--border-light); }
-.pptx-state { position: absolute; z-index: 2; inset: 48px 0 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text-secondary); background: var(--bg-base); font-size: 13px; }
+.pptx-state { position: absolute; z-index: 2; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text-secondary); background: var(--bg-base); font-size: 13px; }
 .pptx-loading-leave-active { transition: opacity var(--motion-fast) var(--motion-ease); pointer-events: none; }
 .pptx-loading-leave-to { opacity: 0; }
 .pptx-stage { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable; padding: 24px; background: var(--bg-base); }
 .pptx-stage:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
 .pptx-host { width: 100%; margin: 0 auto; }
 @media (max-width: 600px) { .pptx-toolbar, .pptx-controls { flex-wrap: wrap; } }
-@media (prefers-reduced-motion: reduce) { .pptx-loading-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pptx-loading-leave-active, .pptx-toolbar { transition: none; } }
 </style>

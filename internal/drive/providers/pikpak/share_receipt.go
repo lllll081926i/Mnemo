@@ -24,7 +24,7 @@ type shareTaskReceipt struct {
 func (receipt shareTaskReceipt) taskIDs() []string {
 	result := []string{}
 	seen := map[string]bool{}
-	references := append([]shareTaskRef{{TaskID: receipt.TaskID}}, receipt.Tasks...)
+	references := append([]shareTaskRef{receipt.shareTaskRef}, receipt.Tasks...)
 	if receipt.Task != nil {
 		references = append(references, *receipt.Task)
 	}
@@ -46,10 +46,6 @@ func (d *Driver) ValidateShareSession(session *drive.ShareImportSession) error {
 }
 
 func (d *Driver) VerifyShareReceipt(ctx context.Context, operation drive.Context, items []model.ShareImportItem) ([]model.ShareImportItem, error) {
-	client, err := clientOf(operation)
-	if err != nil {
-		return nil, err
-	}
 	states := map[string]string{}
 	result := append([]model.ShareImportItem(nil), items...)
 	for index, item := range items {
@@ -67,8 +63,12 @@ func (d *Driver) VerifyShareReceipt(ctx context.Context, operation drive.Context
 		for _, identity := range identities {
 			state, known := states[identity]
 			if !known {
-				task, err := client.findTask(ctx, identity)
-				if err != nil {
+				var task *OfflineTask
+				if err := d.withClient(ctx, operation, func(cl *client) error {
+					var findErr error
+					task, findErr = cl.findTask(ctx, identity)
+					return findErr
+				}); err != nil {
 					return nil, err
 				}
 				if task == nil || task.TaskID != identity {

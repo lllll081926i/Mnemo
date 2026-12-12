@@ -35,6 +35,7 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	fileID := strings.TrimSpace(rawFileID)
 	raw, err := d.request(ctx, c, webURL+pan189CreateSharePath, reqOptions{
 		method: "GET",
+		family: boolPtr(false),
 		query: map[string]string{
 			"fileId":     fileID,
 			"expireTime": strconv.Itoa(expireTime),
@@ -73,6 +74,10 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	if name == "" {
 		name = "天翼云盘分享"
 	}
+	expiration := ""
+	if expireTime == 1 || expireTime == 7 {
+		expiration = time.Now().AddDate(0, 0, expireTime).UTC().Format(time.RFC3339)
+	}
 	return &model.ShareItem{
 		AccountID:   c.UserID,
 		DriveID:     c.DriveID,
@@ -81,9 +86,9 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 		SharePwd:    strings.TrimSpace(link.AccessCode),
 		ShareName:   name,
 		SharePolicy: "public",
-		Expiration:  params.Expiration,
-		FileID:      fileID,
-		FileIDList:  []string{fileID},
+		Expiration:  expiration,
+		FileID:      params.FileIDs[0],
+		FileIDList:  []string{params.FileIDs[0]},
 		ShareMsg:    "创建成功",
 	}, nil
 }
@@ -107,9 +112,9 @@ func pan189ShareExpireTime(value string) (int, error) {
 	switch {
 	case remaining <= 0:
 		return 0, errors.New("天翼云盘分享有效期已过期")
-	case remaining <= 24*time.Hour:
+	case remaining <= 24*time.Hour+5*time.Minute:
 		return 1, nil
-	case remaining <= 7*24*time.Hour:
+	case remaining <= 7*24*time.Hour+5*time.Minute:
 		return 7, nil
 	default:
 		return 0, errors.New("天翼云盘分享只支持 1 天、7 天或永久有效")

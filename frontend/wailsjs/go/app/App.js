@@ -50,10 +50,6 @@ export function CancelUpload(arg1) {
   return window['go']['app']['App']['CancelUpload'](arg1);
 }
 
-export function RemoveUpload(arg1) {
-  return window['go']['app']['App']['RemoveUpload'](arg1);
-}
-
 export function CheckUpdate() {
   return window['go']['app']['App']['CheckUpdate']();
 }
@@ -406,6 +402,10 @@ export function RemoveFavorite(arg1, arg2, arg3) {
   return window['go']['app']['App']['RemoveFavorite'](arg1, arg2, arg3);
 }
 
+export function RemoveUpload(arg1) {
+  return window['go']['app']['App']['RemoveUpload'](arg1);
+}
+
 export function RenameBatch(arg1, arg2, arg3, arg4) {
   return window['go']['app']['App']['RenameBatch'](arg1, arg2, arg3, arg4);
 }
@@ -468,6 +468,10 @@ export function RunSyncPlan(arg1, arg2, arg3) {
 
 export function SaveCloudTextFile(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['app']['App']['SaveCloudTextFile'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function SaveCloudTextFileWithEncoding(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['app']['App']['SaveCloudTextFileWithEncoding'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function SaveDirectoryCache(arg1, arg2) {

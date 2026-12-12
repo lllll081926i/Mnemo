@@ -48,6 +48,9 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 			token.FamilyTotalSize = familyTotal
 			token.FamilyUsedSize = familyUsed
 		}
+	} else {
+		token.FamilyTotalSize = 0
+		token.FamilyUsedSize = 0
 	}
 	return token, nil
 }
@@ -75,8 +78,13 @@ func parsePan189Capacity(raw []byte, family bool) (used, total int64, ok bool) {
 		var usedOK, totalOK bool
 		used, usedOK = pan189QuotaInt64(capacity.Used)
 		total, totalOK = pan189QuotaInt64(capacity.Total)
-		if usedOK && totalOK && total > 0 {
-			return min(used, total), total, true
+		if totalOK && total > 0 {
+			if !usedOK {
+				used, usedOK = pan189QuotaInt64(values["usedSize"])
+			}
+			if usedOK {
+				return min(used, total), total, true
+			}
 		}
 	}
 	if !family {

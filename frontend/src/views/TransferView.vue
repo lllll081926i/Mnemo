@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import {
   ListDownloads, ListUploads,
   PauseDownload, ResumeDownload, ClearDownloads,
@@ -121,8 +121,10 @@ async function refresh() {
     downloads.value = mergeLiveTasks(d, downloadEvents, (task) => task.id, downloads.value)
     uploads.value = mergeLiveTasks(u, uploadEvents, (task) => task.UploadID, uploads.value)
     if (selectedIds.value.size) {
-      const activeIds = new Set(downloads.value.filter((task) => task.status !== 'completed').map((task) => task.id))
-      const next = new Set([...selectedIds.value].filter((id) => activeIds.has(id)))
+      const validIds = menu.value === 'uploading'
+        ? new Set(uploads.value.filter((t) => !t.Upload?.IsCompleted).map((t) => t.UploadID))
+        : new Set(downloads.value.filter((task) => task.status !== 'completed').map((task) => task.id))
+      const next = new Set([...selectedIds.value].filter((id) => validIds.has(id)))
       if (next.size !== selectedIds.value.size) selectedIds.value = next
     }
     refreshError.value = ''
@@ -279,7 +281,7 @@ const byKw = (list, nameFn) => {
   return list.filter((t) => (nameFn(t) || '').toLowerCase().includes(kw) || String(t.url || '').toLowerCase().includes(kw))
 }
 const byAccount = (list) => filterUser.value ? list.filter((t) => t.user_id === filterUser.value) : list
-const byUploadAccount = (list) => filterUser.value ? list.filter((t) => t.UserID === filterUser.value || (t.Info && t.Info.user_id === filterUser.value)) : list
+const byUploadAccount = (list) => filterUser.value ? list.filter((t) => t.user_id === filterUser.value || t.UserID === filterUser.value || (t.Info && t.Info.user_id === filterUser.value)) : list
 const visibleDownloads = computed(() => {
   const groups = new Set(downloads.value.filter(task => task.isDir).map(task => task.id))
   return downloads.value.filter(task => !task.groupId || !groups.has(task.groupId))
@@ -581,8 +583,18 @@ async function batchRemoveUploads() {
   const tasks = selectedUploads.value
   const needsConfirm = tasks.some((t) => t.Upload?.IsDowning || uploadNeedsReview(t))
   const run = async () => {
-    for (const task of tasks) await doRemoveUpload(task.UploadID)
+    const removed = new Set()
+    for (const task of tasks) {
+      try {
+        await RemoveUpload(task.UploadID)
+        removed.add(task.UploadID)
+      } catch (e) {
+        emit('toast', '移除失败: ' + String(e), 'error')
+      }
+    }
+    if (removed.size) uploads.value = uploads.value.filter((x) => !removed.has(x.UploadID))
     selectedIds.value = new Set()
+    await refresh()
   }
   if (!needsConfirm) return run()
   askConfirm(`确定移除 ${tasks.length} 个上传任务？正在上传的任务会立即停止；待核对的任务移除后不再提醒，不会删除网盘上的文件。`, run, { danger: true, title: '移除上传任务', okText: '移除' })

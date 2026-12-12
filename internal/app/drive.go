@@ -13,6 +13,8 @@ import (
 	"mnemo-go/internal/logging"
 	"mnemo-go/internal/model"
 	"mnemo-go/internal/store"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // ---- drive file operations (thin pass-through to the drive facade) ----
@@ -25,50 +27,83 @@ func (a *App) OpenCloudEditor(userID, driveID, fileID string) error {
 	return a.OpenBrowser(link)
 }
 
-// SaveCloudTextFile writes text content to an isolated temporary file and
-// waits until the corresponding remote upload reaches a terminal state. The
-// ordinary upload queue remains asynchronous; only this user-facing save flow
-// needs a definitive success/failure result.
+// SaveCloudTextFile writes UTF-8 text content to an isolated temporary file and
+// uploads it directly with overwrite semantics.
 func (a *App) SaveCloudTextFile(userID, driveID, parentID, fileName, content string) error {
-	logging.Info("cloud text save requested", "account_id", redactID(userID), "drive_id", redactID(driveID), "file_name", fileName, "content_bytes", len(content))
+	return a.SaveCloudTextFileWithEncoding(userID, driveID, parentID, fileName, content, "UTF-8")
+}
+
+// SaveCloudTextFileWithEncoding preserves the original file encoding (UTF-8,
+// UTF-8 (BOM), or GBK) and uploads directly without blocking behind large
+// background upload queue items.
+func (a *App) SaveCloudTextFileWithEncoding(userID, driveID, parentID, fileName, content, encoding string) error {
+	logging.Info("cloud text save requested", "account_id", redactID(userID), "drive_id", redactID(driveID), "file_name", fileName, "content_bytes", len(content), "encoding", encoding)
 	name := filepath.Base(strings.TrimSpace(fileName))
 	if name == "." || name == ".." || name == "" || name == string(filepath.Separator) {
 		return fmt.Errorf("文件名无效")
 	}
-	tmpPath, err := writeCloudTextUploadTemp(name, content)
+	encoded, err := encodeCloudText(content, encoding)
+	if err != nil {
+		return fmt.Errorf("文本编码转换失败: %w", err)
+	}
+	tmpPath, err := writeCloudTextUploadTempBytes(name, encoded)
 	if err != nil {
 		return err
 	}
-	uploads := a.uploadQueue()
-	if uploads == nil {
-		removeCloudTextUploadTemp(tmpPath)
-		return fmt.Errorf("上传服务未启动")
-	}
+	defer removeCloudTextUploadTemp(tmpPath)
+
 	parentID = canonicalUploadParent(userID, driveID, parentID)
-	created := uploads.AddFiles(userID, driveID, parentID, "overwrite", []string{tmpPath})
-	if len(created) == 0 {
-		removeCloudTextUploadTemp(tmpPath)
-		return fmt.Errorf("文件未能加入上传队列")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	handler, err := drive.QueueUploadHandlerContext(ctx, userID, driveID)
+	if err != nil {
+		return fmt.Errorf("云端保存失败: %w", err)
 	}
-	if !uploads.MarkCleanupOnSuccess(created[0].UploadID, tmpPath) {
-		logging.Warn("cloud text temp cleanup marker could not be attached", "job_id", created[0].UploadID)
+	ui := &model.UploadingUI{
+		UploadID: fmt.Sprintf("text-save-%d", time.Now().UnixNano()),
+		UserID:   userID,
+		Info: model.UploadInfo{
+			DriveID:        driveID,
+			ParentFileID:   parentID,
+			Name:           name,
+			LocalFilePath:  tmpPath,
+			Size:           int64(len(encoded)),
+			ConflictPolicy: "overwrite",
+		},
 	}
-	jobID := created[0].UploadID
-	if _, waitErr := uploads.Wait(jobID, 30*time.Minute); waitErr != nil {
-		logging.Warn("cloud text save failed", "job_id", jobID, "file_name", name, "error", waitErr)
-		return fmt.Errorf("云端保存失败: %w", waitErr)
+	if err := handler(ctx, ui); err != nil {
+		logging.Warn("cloud text save failed", "file_name", name, "error", err)
+		return fmt.Errorf("云端保存失败: %w", err)
 	}
-	logging.Info("cloud text save completed", "job_id", jobID, "file_name", name)
+	logging.Info("cloud text save completed", "file_name", name)
 	return nil
 }
 
+func encodeCloudText(content, encoding string) ([]byte, error) {
+	switch strings.ToUpper(strings.TrimSpace(encoding)) {
+	case "UTF-8 (BOM)", "UTF-8-BOM", "UTF8-BOM":
+		out := make([]byte, 3+len(content))
+		out[0], out[1], out[2] = 0xef, 0xbb, 0xbf
+		copy(out[3:], content)
+		return out, nil
+	case "GBK", "GB18030", "GB2312":
+		return simplifiedchinese.GBK.NewEncoder().Bytes([]byte(content))
+	default:
+		return []byte(content), nil
+	}
+}
+
 func writeCloudTextUploadTemp(fileName, content string) (string, error) {
+	return writeCloudTextUploadTempBytes(fileName, []byte(content))
+}
+
+func writeCloudTextUploadTempBytes(fileName string, content []byte) (string, error) {
 	tmpDir, err := os.MkdirTemp("", "mnemo_edit_")
 	if err != nil {
 		return "", fmt.Errorf("创建编辑临时目录失败: %w", err)
 	}
 	tmpPath := filepath.Join(tmpDir, fileName)
-	if err := os.WriteFile(tmpPath, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(tmpPath, content, 0o600); err != nil {
 		_ = os.Remove(tmpDir)
 		return "", fmt.Errorf("写入编辑临时文件失败: %w", err)
 	}
@@ -237,6 +272,7 @@ func (a *App) CreateShare(userID, driveID string, params drive.ShareParams) (*mo
 			a.emit("share:history-error", map[string]string{"error": storeErr.Error()})
 		} else {
 			item.HistorySaved = true
+			a.emit("share:history-changed", map[string]string{"account_id": userID, "share_id": item.ShareID})
 		}
 	}
 	if err == nil && item != nil {

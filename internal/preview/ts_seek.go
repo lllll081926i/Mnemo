@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,10 +16,56 @@ import (
 
 const tsPacketSize = 188
 const tsProbeSize = 512 * 1024
+const maxTSIndexPoints = 512
 
 type tsPoint struct {
 	offset  int64
 	seconds float64
+}
+
+type tsSeekIndex struct {
+	total  int64
+	origin float64
+	points []tsPoint // sorted ascending by offset
+}
+
+func (idx *tsSeekIndex) addPoints(pts []tsPoint) {
+	if len(pts) == 0 {
+		return
+	}
+	// Keep endpoints + representative samples from each probe to bound memory.
+	sample := pts
+	if len(sample) > 8 {
+		step := len(sample) / 8
+		picked := make([]tsPoint, 0, 10)
+		for i := 0; i < len(sample); i += step {
+			picked = append(picked, sample[i])
+		}
+		if picked[len(picked)-1].offset != sample[len(sample)-1].offset {
+			picked = append(picked, sample[len(sample)-1])
+		}
+		sample = picked
+	}
+	idx.points = append(idx.points, sample...)
+	sort.Slice(idx.points, func(i, j int) bool { return idx.points[i].offset < idx.points[j].offset })
+	out := idx.points[:0]
+	for _, p := range idx.points {
+		if len(out) == 0 || p.offset != out[len(out)-1].offset {
+			out = append(out, p)
+		}
+	}
+	if len(out) > maxTSIndexPoints {
+		// Downsample keeping first and last
+		compacted := make([]tsPoint, 0, maxTSIndexPoints)
+		compacted = append(compacted, out[0])
+		step := float64(len(out)-2) / float64(maxTSIndexPoints-2)
+		for i := 1; i < maxTSIndexPoints-1; i++ {
+			compacted = append(compacted, out[1+int(float64(i)*step)])
+		}
+		compacted = append(compacted, out[len(out)-1])
+		out = compacted
+	}
+	idx.points = out
 }
 
 // tsTimestampPoints reads video PES presentation timestamps following a PAT.
@@ -91,31 +138,64 @@ func (s *Server) handleTSSeek(w http.ResponseWriter, r *http.Request, session *p
 		http.Error(w, "stream does not support TS seek", 400)
 		return
 	}
-	head, total, err := s.tsProbe(r.Context(), source, 0)
-	if err != nil {
-		http.Error(w, "无法读取视频索引，请重试", 502)
-		return
+	session.mu.Lock()
+	cached := session.tsIndex
+	var cachedPoints []tsPoint
+	var total int64
+	var origin float64
+	if cached != nil && len(cached.points) >= 2 {
+		total = cached.total
+		origin = cached.origin
+		cachedPoints = make([]tsPoint, len(cached.points))
+		copy(cachedPoints, cached.points)
 	}
-	origin := head[0].seconds
+	session.mu.Unlock()
+
+	var low, high, best tsPoint
+	var newSamples []tsPoint
+	if len(cachedPoints) >= 2 {
+		low = cachedPoints[0]
+		high = cachedPoints[len(cachedPoints)-1]
+		best = low
+	} else {
+		head, probedTotal, err := s.tsProbe(r.Context(), source, 0)
+		if err != nil {
+			http.Error(w, "无法读取视频索引，请重试", 502)
+			return
+		}
+		total = probedTotal
+		origin = head[0].seconds
+		low = head[0]
+		best = low
+		highOffset := total - tsProbeSize
+		if highOffset < 0 {
+			highOffset = 0
+		}
+		tail, _, err := s.tsProbe(r.Context(), source, highOffset)
+		if err != nil {
+			http.Error(w, "无法读取视频末尾索引，请重试", 502)
+			return
+		}
+		high = tail[len(tail)-1]
+		cachedPoints = append(head, tail...)
+		newSamples = append(newSamples, head...)
+		newSamples = append(newSamples, tail...)
+	}
+
 	target := origin + math.Max(0, seconds-2) // decode a short lead-in before the target
-	low := head[0]
-	best := low
-	highOffset := total - tsProbeSize
-	if highOffset < 0 {
-		highOffset = 0
-	}
-	tail, _, err := s.tsProbe(r.Context(), source, highOffset)
-	if err != nil {
-		http.Error(w, "无法读取视频末尾索引，请重试", 502)
-		return
-	}
-	high := tail[len(tail)-1]
 	if target > high.seconds {
 		target = math.Max(origin, high.seconds-2)
 	}
-	for _, p := range head {
-		if p.seconds <= target && p.seconds >= best.seconds {
-			best = p
+	for _, p := range cachedPoints {
+		if p.seconds <= target {
+			if p.seconds >= best.seconds {
+				best = p
+			}
+			if p.seconds > low.seconds {
+				low = p
+			}
+		} else if p.seconds < high.seconds {
+			high = p
 		}
 	}
 	for attempt := 0; attempt < 14 && high.offset > low.offset && high.seconds > low.seconds; attempt++ {
@@ -137,6 +217,7 @@ func (s *Server) handleTSSeek(w http.ResponseWriter, r *http.Request, session *p
 			http.Error(w, "视频定位失败，请重试", 502)
 			return
 		}
+		newSamples = append(newSamples, points...)
 		before := false
 		for _, p := range points {
 			if p.seconds <= target {
@@ -154,6 +235,14 @@ func (s *Server) handleTSSeek(w http.ResponseWriter, r *http.Request, session *p
 		if !before && points[0].offset <= low.offset {
 			break
 		}
+	}
+	if len(newSamples) > 0 {
+		session.mu.Lock()
+		if session.tsIndex == nil {
+			session.tsIndex = &tsSeekIndex{total: total, origin: origin}
+		}
+		session.tsIndex.addPoints(newSamples)
+		session.mu.Unlock()
 	}
 	if target-best.seconds > 15 {
 		http.Error(w, "无法精确定位视频，请重试", 502)

@@ -427,6 +427,9 @@ func isSensitiveKey(key string) bool {
 }
 
 func sanitizeText(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return ""
+	}
 	value = strings.Join(strings.Fields(value), " ")
 	value = urlPattern.ReplaceAllStringFunc(value, func(raw string) string {
 		trimmed := strings.TrimRight(raw, `.,;)]}`)

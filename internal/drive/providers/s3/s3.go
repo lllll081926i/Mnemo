@@ -3,7 +3,6 @@
 package s3
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1074,36 +1073,25 @@ func uploadMultipart(ctx context.Context, account drive.Context, cc *conn, key s
 		}
 	}
 	parts := make([]types.CompletedPart, 0, capacity)
-	buf := make([]byte, int(partSize))
 	var total int64
 	var partNumber int32 = 1
-	for {
-		n, readErr := io.ReadFull(f, buf)
-		if readErr == io.EOF && n == 0 {
-			break
-		}
-		if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
-			return readErr
-		}
-		if n == 0 {
-			break
-		}
-		if remote, ok := remoteParts[partNumber]; ok && remote.Size != nil && *remote.Size == int64(n) && remote.ETag != nil && *remote.ETag != "" {
+	fileSize := ui.Info.Size
+	for total < fileSize {
+		length := min(partSize, fileSize-total)
+		if remote, ok := remoteParts[partNumber]; ok && remote.Size != nil && *remote.Size == length && remote.ETag != nil && *remote.ETag != "" {
 			parts = append(parts, types.CompletedPart{PartNumber: aws.Int32(partNumber), ETag: remote.ETag})
-			total += int64(n)
+			total += length
 			updateUploadProgress(ui, total)
 			partNumber++
 			continue
 		}
 		out, err := cc.client.UploadPart(ctx, &s3.UploadPartInput{
-			Bucket:     aws.String(cc.bucket),
-			Key:        aws.String(key),
-			UploadId:   aws.String(uploadID),
-			PartNumber: aws.Int32(partNumber),
-			// UploadPart consumes the reader before it returns, so the reusable
-			// buffer can be passed directly without a second 16 MiB allocation.
-			Body:          bytes.NewReader(buf[:n]),
-			ContentLength: aws.Int64(int64(n)),
+			Bucket:        aws.String(cc.bucket),
+			Key:           aws.String(key),
+			UploadId:      aws.String(uploadID),
+			PartNumber:    aws.Int32(partNumber),
+			Body:          io.NewSectionReader(f, total, length),
+			ContentLength: aws.Int64(length),
 		}, func(o *s3.Options) { o.HTTPClient = netx.UploadHTTPClient{Client: o.HTTPClient} })
 		if err != nil {
 			return err
@@ -1112,14 +1100,11 @@ func uploadMultipart(ctx context.Context, account drive.Context, cc *conn, key s
 			return fmt.Errorf("multipart upload: part %d 未返回 etag", partNumber)
 		}
 		parts = append(parts, types.CompletedPart{PartNumber: aws.Int32(partNumber), ETag: out.ETag})
-		total += int64(n)
+		total += length
 		updateUploadProgress(ui, total)
 		partNumber++
-		if readErr == io.ErrUnexpectedEOF || readErr == io.EOF {
-			break
-		}
 	}
-	if total != ui.Info.Size {
+	if info, statErr := f.Stat(); statErr != nil || info.Size() != ui.Info.Size {
 		return errors.New("multipart upload: 本地文件大小在上传期间变化，未提交远端文件")
 	}
 	completion := &s3.CompleteMultipartUploadInput{

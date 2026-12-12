@@ -1,7 +1,7 @@
 <script setup>
-import packageInfo from '../../package.json'
 // 设置页：简短分组导航 + 右侧紧凑设置卡片
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.11'
 import { GetSettings, SaveSettings, GetDownloadDirectory, OpenDownloadDirectory, ClearCache, PickDirectory, RevealInFolder, GetLogPath, ClearLogs, ExportLogs } from '../api'
 import { Environment } from '../../wailsjs/runtime/runtime'
 import { getPrefs, setPref } from '../appearance'
@@ -299,6 +299,7 @@ async function save(silent) {
   try {
     const s = { ...settings.value, downloadDir: directory }
     s.maxConcurrentDownloads = Math.min(8, Math.max(1, Math.trunc(Number(s.maxConcurrentDownloads) || 1)))
+    settings.value.maxConcurrentDownloads = s.maxConcurrentDownloads
     s.maxDownloadConnections = Math.min(16, Math.max(1, Math.trunc(Number(s.maxDownloadConnections) || 8)))
     settings.value.maxDownloadConnections = s.maxDownloadConnections
     s.maxDownloadSpeed = Math.round(Math.max(0, Number(s.maxDownloadSpeed) || 0) * 1024)
@@ -870,6 +871,10 @@ async function exportLogs() {
                 <span class="sg-desc log-path" :title="logPath">{{ logPath || '暂无日志文件' }}</span>
               </div>
               <div class="sg-control">
+                <button v-if="logPath" class="btn sm" @click="RevealInFolder(logPath)">
+                  <UiIcon name="folder" :size="13" />
+                  打开目录
+                </button>
                 <button class="btn sm" :disabled="exportingLogs" @click="exportLogs">
                   <span v-if="exportingLogs" class="spin"></span>
                   <UiIcon v-else name="download" :size="13" />
@@ -890,7 +895,7 @@ async function exportLogs() {
         <section class="settings-group" id="sg-update">
           <header class="sg-heading"><div><h2>关于与更新</h2></div></header>
           <div class="sg-card">
-            <div class="sg-row"><div class="sg-text"><span class="sg-label">当前版本</span><span class="sg-desc">默认仅检查正式版更新</span></div><div class="sg-control">{{ packageInfo.version }}</div></div>
+            <div class="sg-row"><div class="sg-text"><span class="sg-label">当前版本</span><span class="sg-desc">默认仅检查正式版更新</span></div><div class="sg-control">{{ appVersion }}</div></div>
             <div class="sg-row">
               <div class="sg-text"><span class="sg-label">自动检查更新</span></div>
               <div class="sg-control">

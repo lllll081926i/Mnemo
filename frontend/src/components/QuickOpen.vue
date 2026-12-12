@@ -35,9 +35,13 @@ const baseItems = computed(() => {
 
     // 常用命令
     { id: 'cmd-theme', group: '命令', title: '切换深色/浅色主题', sub: '即时生效', icon: 'sun', run: () => emit('action', 'toggle-theme') },
+    { id: 'cmd-dual', group: '命令', title: '切换单栏/双栏模式', sub: '对比与跨盘搬运 (Ctrl+\\)', icon: 'columns', run: () => emit('action', 'toggle-dual') },
+    { id: 'cmd-search', group: '命令', title: '跨盘全局搜索', sub: '搜索全部账号文件 (Ctrl+Shift+F)', icon: 'search', run: () => emit('action', 'global-search') },
+    { id: 'cmd-add-account', group: '命令', title: '添加网盘账号', sub: '登录新云盘或挂载 WebDAV / S3', icon: 'plus', run: () => emit('action', 'add-account') },
     { id: 'cmd-refresh', group: '命令', title: '刷新当前网盘目录', sub: '重新加载文件列表 (F5)', icon: 'refresh', run: () => emit('action', 'refresh') },
-    { id: 'cmd-mkdir', group: '命令', title: '新建文件夹', sub: '在当前目录下创建 (Ctrl+Shift+N)', icon: 'plus', run: () => emit('action', 'mkdir') },
+    { id: 'cmd-mkdir', group: '命令', title: '新建文件夹', sub: '在当前目录下创建 (Ctrl+Shift+N)', icon: 'folder-plus', run: () => emit('action', 'mkdir') },
     { id: 'cmd-upload', group: '命令', title: '上传文件/文件夹', sub: '选择本地文件上传 (Ctrl+U)', icon: 'upload', run: () => emit('action', 'upload') },
+    { id: 'cmd-update', group: '命令', title: '检查应用更新', sub: '查看最新版本信息', icon: 'info', run: () => emit('action', 'check-update') },
   ]
 
   if (recentEnabled.value) {
@@ -72,9 +76,9 @@ const baseItems = computed(() => {
 
 const filteredItems = computed(() => {
   if (!props.show) return []
-  const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return baseItems.value
-  return baseItems.value.filter(item => item.searchText.includes(kw))
+  const tokens = keyword.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return baseItems.value
+  return baseItems.value.filter(item => tokens.every(token => item.searchText.includes(token)))
 })
 const start = computed(() => Math.max(0, firstVisible.value - overscan))
 const end = computed(() => Math.min(filteredItems.value.length, firstVisible.value + visibleCount.value + overscan + 1))

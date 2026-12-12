@@ -129,6 +129,121 @@ func TestConcurrentRefreshAccountPersistsTokenBeforeNextRefresh(t *testing.T) {
 	}
 }
 
+func TestListAutoRefreshesExpiredAccessToken(t *testing.T) {
+	previous := netx.TestTransportHook
+	t.Cleanup(func() { netx.TestTransportHook = previous })
+	persisted := &model.TokenInfo{
+		TokenFrom:         providerID,
+		UserID:            "pikpak_auto",
+		ProviderAccountID: "auto",
+		AccessToken:       "expired-access",
+		RefreshToken:      "valid-refresh",
+		DeviceID:          "device-auto",
+	}
+	drive.SetTokenResolver(func(_, _ string) (*model.TokenInfo, error) { return drive.CloneToken(persisted), nil })
+	drive.SetTokenUpdater(func(_, _ string, tok *model.TokenInfo) error {
+		persisted = drive.CloneToken(tok)
+		return nil
+	})
+	t.Cleanup(func() {
+		drive.SetTokenResolver(nil)
+		drive.SetTokenUpdater(nil)
+	})
+	netx.TestTransportHook = pikpakRoundTripper(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/drive/v1/files":
+			if req.Header.Get("Authorization") == "Bearer expired-access" {
+				return pikpakResponse(req, http.StatusUnauthorized, `{"error":"unauthenticated","error_code":16}`), nil
+			}
+			if req.Header.Get("Authorization") == "Bearer fresh-access" {
+				return pikpakResponse(req, http.StatusOK, `{"files":[{"id":"f1","name":"demo.txt","kind":"drive#file","size":"12"}]}`), nil
+			}
+			return pikpakResponse(req, http.StatusUnauthorized, `{"error":"unauthenticated"}`), nil
+		case "/v1/auth/token":
+			return pikpakResponse(req, http.StatusOK, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":7200}`), nil
+		case "/drive/v1/about":
+			return pikpakResponse(req, http.StatusOK, `{"quota":{"limit":1000,"used":100}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request: %s", req.URL)
+		}
+	})
+	tok := drive.CloneToken(persisted)
+	files, err := (&Driver{}).List(t.Context(), drive.Context{UserID: "pikpak_auto", DriveID: "pikpak:auto", Token: tok}, RootID, nil)
+	if err != nil {
+		t.Fatalf("List failed after auto-refresh: %v", err)
+	}
+	if len(files) != 1 || files[0].Name != "demo.txt" {
+		t.Fatalf("unexpected files: %+v", files)
+	}
+	if persisted.AccessToken != "fresh-access" {
+		t.Fatalf("persisted access token = %q, want fresh-access", persisted.AccessToken)
+	}
+}
+
+func TestRefreshAccountKeepsValidSessionWhenRefreshTokenRejected(t *testing.T) {
+	previous := netx.TestTransportHook
+	t.Cleanup(func() { netx.TestTransportHook = previous })
+	tok := &model.TokenInfo{
+		TokenFrom:         providerID,
+		UserID:            "pikpak_still_valid",
+		ProviderAccountID: "still_valid",
+		AccessToken:       "valid-access",
+		RefreshToken:      "rejected-refresh",
+		DeviceID:          "device-valid",
+	}
+	drive.SetTokenResolver(func(_, _ string) (*model.TokenInfo, error) { return drive.CloneToken(tok), nil })
+	t.Cleanup(func() { drive.SetTokenResolver(nil) })
+	netx.TestTransportHook = pikpakRoundTripper(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/auth/token":
+			return pikpakResponse(req, http.StatusBadRequest, `{"error":"invalid_grant"}`), nil
+		case "/drive/v1/about":
+			return pikpakResponse(req, http.StatusOK, `{"quota":{"limit":2048,"used":512}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request: %s", req.URL)
+		}
+	})
+	updated, err := (&Driver{}).RefreshAccount(t.Context(), drive.Context{UserID: tok.UserID, DriveID: "pikpak:still_valid", Token: tok}, tok)
+	if err != nil {
+		t.Fatalf("valid access token should not be marked expired: %v", err)
+	}
+	if updated.TotalSize != 2048 || updated.UsedSize != 512 {
+		t.Fatalf("quota not updated: used=%d total=%d", updated.UsedSize, updated.TotalSize)
+	}
+}
+
+func TestRefreshAccountDoesNotMarkTransient401AsAuthExpired(t *testing.T) {
+	previous := netx.TestTransportHook
+	t.Cleanup(func() { netx.TestTransportHook = previous })
+	tok := &model.TokenInfo{
+		TokenFrom:         providerID,
+		UserID:            "pikpak_transient",
+		ProviderAccountID: "transient",
+		AccessToken:       "old-access",
+		RefreshToken:      "old-refresh",
+		DeviceID:          "device-transient",
+	}
+	drive.SetTokenResolver(func(_, _ string) (*model.TokenInfo, error) { return drive.CloneToken(tok), nil })
+	t.Cleanup(func() { drive.SetTokenResolver(nil) })
+	netx.TestTransportHook = pikpakRoundTripper(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/auth/token":
+			return pikpakResponse(req, http.StatusUnauthorized, `{"error":"temporary_deny"}`), nil
+		case "/drive/v1/about":
+			return pikpakResponse(req, http.StatusServiceUnavailable, `{"error":"service_unavailable"}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request: %s", req.URL)
+		}
+	})
+	_, err := (&Driver{}).RefreshAccount(t.Context(), drive.Context{UserID: tok.UserID, DriveID: "pikpak:transient", Token: tok}, tok)
+	if err == nil {
+		t.Fatal("expected error for failed refresh")
+	}
+	if errors.Is(err, drive.ErrUnauthorized) {
+		t.Fatalf("transient 401 on /v1/auth/token must not wrap ErrUnauthorized: %v", err)
+	}
+}
+
 func TestFavoritePaginationAndNativeStarOperations(t *testing.T) {
 	c := newClient("token", "device", "favorite-test")
 	reads, writes := 0, 0

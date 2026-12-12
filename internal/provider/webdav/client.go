@@ -745,15 +745,19 @@ func (e davEntry) davBool(names ...string) bool {
 	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "collection")
 }
 
-// parsePropfind walks a multistatus document namespace-agnostically.
+// parsePropfind walks a multistatus document namespace-agnostically, merging
+// only <propstat> blocks with a 2xx <status> so 404 Not Found empty elements
+// never overwrite valid 200 OK properties such as quota-available-bytes.
 func parsePropfind(data []byte) ([]davEntry, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var out []davEntry
 	var cur *davEntry
-	var inHref, inProp bool
-	var hrefText, propText strings.Builder
+	var inHref, inPropstat, inProp, inStatus bool
+	var hrefText, propText, statusText strings.Builder
 	var propName string
 	var propDepth int
+	var propstatProps map[string]string
+	var propstatStatus string
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -767,6 +771,17 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 			switch t.Name.Local {
 			case "response":
 				cur = &davEntry{Props: map[string]string{}}
+			case "propstat":
+				if cur != nil {
+					inPropstat = true
+					propstatProps = map[string]string{}
+					propstatStatus = ""
+				}
+			case "status":
+				if inPropstat && !inProp {
+					inStatus = true
+					statusText.Reset()
+				}
 			case "href":
 				if cur != nil && !inProp {
 					inHref = true
@@ -791,6 +806,8 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 		case xml.CharData:
 			if inHref {
 				hrefText.Write(t)
+			} else if inStatus {
+				statusText.Write(t)
 			} else if inProp && propName != "" {
 				propText.Write(t)
 			}
@@ -803,14 +820,23 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 				hrefText.Reset()
 				continue
 			}
+			if inStatus && t.Name.Local == "status" {
+				propstatStatus = strings.TrimSpace(statusText.String())
+				inStatus = false
+				statusText.Reset()
+				continue
+			}
 			if inProp && propName != "" {
 				if propDepth > 1 {
 					propDepth--
 					continue
 				}
 				if propDepth == 1 && t.Name.Local == propName {
-					if cur != nil {
-						cur.Props[propName] = strings.TrimSpace(propText.String())
+					val := strings.TrimSpace(propText.String())
+					if inPropstat && propstatProps != nil {
+						propstatProps[propName] = val
+					} else if cur != nil {
+						cur.Props[propName] = val
 					}
 					propName = ""
 					propDepth = 0
@@ -820,6 +846,17 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 			}
 			if t.Name.Local == "prop" {
 				inProp = false
+				continue
+			}
+			if t.Name.Local == "propstat" && inPropstat {
+				if cur != nil && (propstatStatus == "" || strings.Contains(propstatStatus, " 200 ") || strings.Contains(propstatStatus, " 20")) {
+					for k, v := range propstatProps {
+						cur.Props[k] = v
+					}
+				}
+				inPropstat = false
+				propstatProps = nil
+				propstatStatus = ""
 				continue
 			}
 			if t.Name.Local == "response" && cur != nil {

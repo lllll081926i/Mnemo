@@ -18,9 +18,22 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	if strings.TrimSpace(params.Password) != "" {
 		return nil, errors.New("蓝奏分享提取码由服务端生成，暂不支持自定义")
 	}
-	info, _ := d.fileShare(ctx, c, params.FileIDs[0], false)
-	if fidOf(info) == "" {
-		info, _ = d.fileShare(ctx, c, params.FileIDs[0], true)
+	var info map[string]any
+	var err error
+	if len(params.FileRefs) == 1 && params.FileRefs[0].IsDir != nil {
+		info, err = d.fileShare(ctx, c, params.FileIDs[0], *params.FileRefs[0].IsDir)
+	} else {
+		info, err = d.fileShare(ctx, c, params.FileIDs[0], false)
+		if (err == nil || !errors.Is(err, drive.ErrUnauthorized)) && fidOf(info) == "" {
+			if dirInfo, dirErr := d.fileShare(ctx, c, params.FileIDs[0], true); dirErr == nil && fidOf(dirInfo) != "" {
+				info, err = dirInfo, nil
+			} else if err == nil {
+				err = dirErr
+			}
+		}
+	}
+	if err != nil && fidOf(info) == "" {
+		return nil, err
 	}
 	fid := fidOf(info)
 	pwd := strOf(firstOf(info, "pwd"))

@@ -1,5 +1,4 @@
 import { createApp } from 'vue'
-import App from './App.vue'
 import { Environment } from '../wailsjs/runtime/runtime'
 import './styles/design-tokens.css'
 import './styles/main.css'
@@ -16,7 +15,7 @@ async function start() {
     const pendingSaves = new Set()
     window.go.app.App = new Proxy({}, { get: (_, method) => (...args) => {
       const request = host.Invoke(method, args)
-      if (method === 'SaveCloudTextFile') {
+      if (method === 'SaveCloudTextFile' || method === 'SaveCloudTextFileWithEncoding') {
         pendingSaves.add(request)
         request.then(() => pendingSaves.delete(request), () => pendingSaves.delete(request))
       }
@@ -34,6 +33,7 @@ async function start() {
     const { default: PreviewWindow } = await import('./PreviewWindow.vue')
     createApp(PreviewWindow, { seed }).mount('#app')
   } else {
+    const { default: App } = await import('./App.vue')
     createApp(App).mount('#app')
   }
 }

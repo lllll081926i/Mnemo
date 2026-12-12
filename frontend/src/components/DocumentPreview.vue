@@ -1,10 +1,12 @@
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { PinFileSnapshot, PreviewURL, cachedPreviewDocumentURL } from '../api'
 import { DOCUMENT_LIMITS, readDocumentBytes } from '../documentPreview'
 import { createPreviewLease } from '../player/preview-lease'
+import { useReaderChrome } from '../player/reader-chrome'
 
 const props = defineProps({ account: Object, file: Object, kind: String })
+const readerChrome = useReaderChrome()
 const renderers = {
   pdf: defineAsyncComponent(() => import('./PdfPreview.vue')),
   docx: defineAsyncComponent(() => import('./DocxPreview.vue')),
@@ -54,14 +56,15 @@ async function load() {
   }
 }
 
+watch(error, (msg) => { if (msg) readerChrome?.show() })
 onMounted(load)
 onBeforeUnmount(() => { disposed = true; controller.abort(); lease?.dispose() })
 </script>
 
 <template>
   <div class="document-preview">
-    <div v-if="loading" class="document-state" role="status"><span class="spin"></span><span>正在打开文档…</span></div>
-    <div v-else-if="error" class="document-state" role="alert"><span>{{ error }}</span><button class="btn sm" @click="load">重试</button></div>
+    <div v-if="loading" class="document-state" role="status" @click="readerChrome?.toggle()"><span class="spin"></span><span>正在打开文档…</span></div>
+    <div v-else-if="error" class="document-state" role="alert" @click="readerChrome?.show()"><span>{{ error }}</span><button class="btn sm" @click.stop="load">重试</button></div>
     <component :is="renderer" v-else :url="url" :bytes="bytes" :file="file" />
   </div>
 </template>

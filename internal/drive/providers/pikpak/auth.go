@@ -444,25 +444,47 @@ func signIn(ctx context.Context, hc *netx.Client, deviceID, username, password, 
 	return &res, nil
 }
 
-// refreshToken obtains new tokens.
+// refreshToken obtains new tokens, retrying once with an action captcha token
+// when PikPak requires a shield header on /v1/auth/token.
 func refreshToken(ctx context.Context, hc *netx.Client, deviceID, refresh string) (*AuthResp, error) {
+	return refreshTokenWithAccount(ctx, hc, deviceID, "", "", refresh)
+}
+
+func refreshTokenWithAccount(ctx context.Context, hc *netx.Client, deviceID, accountID, accessToken, refresh string) (*AuthResp, error) {
+	res, err := doRefreshToken(ctx, hc, deviceID, refresh, "")
+	if err != nil && isCaptchaError(err) && deviceID != "" && accountID != "" {
+		if tok, _, cerr := initAPICaptcha(ctx, hc, deviceID, accountID, accessToken, "POST:/v1/auth/token", ""); cerr == nil && tok != "" {
+			return doRefreshToken(ctx, hc, deviceID, refresh, tok)
+		}
+	}
+	return res, err
+}
+
+func doRefreshToken(ctx context.Context, hc *netx.Client, deviceID, refresh, captchaToken string) (*AuthResp, error) {
 	body := map[string]any{
 		"client_id":     clientID,
 		"grant_type":    "refresh_token",
 		"refresh_token": refresh,
 	}
+	headers := captchaHeaders(deviceID, "")
+	if captchaToken != "" {
+		headers["X-Captcha-Token"] = captchaToken
+	}
 	var res AuthResp
-	resp, err := hc.Do(ctx, http.MethodPost, userHost+"/v1/auth/token", captchaHeaders(deviceID, ""), netx.JSONBody(body))
+	resp, err := hc.Do(ctx, http.MethodPost, userHost+"/v1/auth/token", headers, netx.JSONBody(body))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode >= 400 {
 		return nil, parseAPIErrorWithRetry(data, resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, err
+	}
+	if res.Error != "" || res.ErrorDescription != "" {
+		return nil, parseAPIErrorWithRetry(data, resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 	if res.AccessToken == "" {
 		return nil, errors.New("pikpak: refresh failed")
@@ -607,8 +629,13 @@ func authSignIn(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, e
 
 	accountID := firstNonEmpty(auth.UserID, auth.Sub, username)
 	used, total := int64(0), int64(0)
+	dailyLimit := PikPakFreeDailyDownloadLimit
 	if cl := newClient(auth.AccessToken, deviceID, accountID); cl != nil {
 		used, total = cl.About(ctx)
+		// PikPak VIP 空间通常为 TB 级（>= 1 TB）；免费用户默认 6 GB 并受 20 GB/天下载限额约束。
+		if total >= 1<<40 {
+			dailyLimit = 0
+		}
 	}
 	name := auth.NickName
 	if name == "" {
@@ -618,20 +645,21 @@ func authSignIn(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, e
 		name = username
 	}
 	tok := &model.TokenInfo{
-		TokenFrom:         providerID,
-		AccessToken:       auth.AccessToken,
-		RefreshToken:      auth.RefreshToken,
-		ExpiresIn:         auth.ExpiresIn,
-		TokenType:         auth.TokenType,
-		UserID:            model.BuildUserID(providerID, accountID),
-		ProviderAccountID: accountID,
-		UserName:          name,
-		NickName:          name,
-		Name:              name,
-		Avatar:            auth.Avatar,
-		DeviceID:          deviceID,
-		UsedSize:          used,
-		TotalSize:         total,
+		TokenFrom:          providerID,
+		AccessToken:        auth.AccessToken,
+		RefreshToken:       auth.RefreshToken,
+		ExpiresIn:          auth.ExpiresIn,
+		TokenType:          auth.TokenType,
+		UserID:             model.BuildUserID(providerID, accountID),
+		ProviderAccountID:  accountID,
+		UserName:           name,
+		NickName:           name,
+		Name:               name,
+		Avatar:             auth.Avatar,
+		DeviceID:           deviceID,
+		UsedSize:           used,
+		TotalSize:          total,
+		DailyDownloadLimit: dailyLimit,
 	}
 	logging.Info("PikPak sign-in completed", "duration", logging.Duration(started))
 	return tok, nil

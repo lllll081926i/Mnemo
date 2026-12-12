@@ -1706,6 +1706,7 @@ export namespace model {
 	
 	export class UploadAttempt {
 	    state: string;
+	    sending?: boolean;
 	    startedAt: number;
 	    size: number;
 	    modTime: number;
@@ -1720,6 +1721,7 @@ export namespace model {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.state = source["state"];
+	        this.sending = source["sending"];
 	        this.startedAt = source["startedAt"];
 	        this.size = source["size"];
 	        this.modTime = source["modTime"];

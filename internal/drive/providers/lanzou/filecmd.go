@@ -64,11 +64,11 @@ func (d *Driver) removeItem(ctx context.Context, c drive.Context, id string, isD
 
 // apiLanzouFileShare ports /task=22 (file) or /task=18 (folder).
 func (d *Driver) fileShare(ctx context.Context, c drive.Context, fileID string, isDir bool) (map[string]any, error) {
-	task := "22"
+	form := url.Values{"task": {"22"}, "file_id": {fileID}}
 	if isDir {
-		task = "18"
+		form = url.Values{"task": {"18"}, "folder_id": {fileID}}
 	}
-	j, err := d.doupload(ctx, c, url.Values{"task": {task}, "file_id": {fileID}})
+	j, err := d.doupload(ctx, c, form)
 	if err != nil {
 		return nil, err
 	}

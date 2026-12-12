@@ -38,10 +38,12 @@ const props = defineProps({
 const tok = ref(props.account ? (props.account.token || {}) : {})
 const quota = ref(props.account ? (props.account.usage || null) : null)
 const familyQuota = ref(props.account ? (props.account.family_usage || null) : null)
+const downloadQuota = ref(props.account ? (props.account.download_quota || null) : null)
 watch(() => props.account, (a) => {
   tok.value = a ? (a.token || {}) : {}
   quota.value = a ? (a.usage || null) : null
   familyQuota.value = a ? (a.family_usage || null) : null
+  downloadQuota.value = a ? (a.download_quota || null) : null
   refreshError.value = false
 })
 
@@ -61,8 +63,6 @@ const used = computed(() => {
   return total.value > 0 && f > 0 ? Math.max(0, total.value - f) : 0
 })
 const free = computed(() => {
-  const f = Math.max(0, Number(tok.value.free_size) || 0)
-  if (f > 0) return f
   return total.value > 0 ? Math.max(0, total.value - used.value) : 0
 })
 const pct = computed(() => total.value > 0 ? Math.min(100, Math.round((used.value / total.value) * 100)) : 0)
@@ -72,6 +72,11 @@ const hasFamilyQuota = computed(() => familyTotal.value > 0)
 const familyUsed = computed(() => Math.min(familyTotal.value, Math.max(0, Number(familyQuota.value?.used) || 0)))
 const familyFree = computed(() => familyTotal.value - familyUsed.value)
 const familyPct = computed(() => hasFamilyQuota.value ? Math.min(100, Math.round((familyUsed.value / familyTotal.value) * 100)) : 0)
+const downloadTotal = computed(() => Math.max(0, Number(downloadQuota.value?.size) || 0))
+const hasDownloadQuota = computed(() => downloadTotal.value > 0)
+const downloadUsed = computed(() => Math.min(downloadTotal.value, Math.max(0, Number(downloadQuota.value?.used) || 0)))
+const downloadFree = computed(() => Math.max(0, downloadTotal.value - downloadUsed.value))
+const downloadPct = computed(() => hasDownloadQuota.value ? Math.min(100, Math.round((downloadUsed.value / downloadTotal.value) * 100)) : 0)
 const quotaStatus = computed(() => String(quota.value?.status || (hasQuota.value ? 'available' : 'unknown')))
 const quotaStatusText = computed(() => {
   if (quota.value?.type === 'unlimited') return '空间不限量'
@@ -165,6 +170,7 @@ async function syncQuota(force = false) {
       if (acc.token) tok.value = acc.token
       quota.value = acc.usage || null
       familyQuota.value = acc.family_usage || null
+      downloadQuota.value = acc.download_quota || null
       recordAccountHealth(snapUid)
     }
     return acc
@@ -219,7 +225,7 @@ onMounted(() => {
           v-if="show"
           ref="popEl"
           class="acc-pop"
-          role="dialog"
+          role="region"
           :aria-label="`${nick} 的容量信息`"
           :style="popStyle"
           @mouseenter="onEnter"
@@ -245,7 +251,7 @@ onMounted(() => {
               <span class="ap-qhint">已用 / 总容量</span>
             </div>
             <div v-if="hasQuota" class="ap-bar">
-              <div class="ap-bar-fill" :class="{ full: pct >= 95 }" :style="{ width: pct + '%' }"></div>
+              <div class="ap-bar-fill" :class="{ full: pct >= 95 }" :style="{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }"></div>
             </div>
             <div v-if="hasQuota" class="ap-nums">
               <div><span class="ap-num-k">已用</span><span class="ap-num-v">{{ formatBytes(used) }}</span></div>
@@ -258,12 +264,23 @@ onMounted(() => {
             <template v-if="hasFamilyQuota">
               <div class="ap-space-title ap-family-title">家庭云</div>
               <div class="ap-qrow"><span class="ap-qpct">{{ familyPct }}%</span><span class="ap-qhint">已用 / 总容量</span></div>
-              <div class="ap-bar"><div class="ap-bar-fill" :class="{ full: familyPct >= 95 }" :style="{ width: familyPct + '%' }"></div></div>
+              <div class="ap-bar"><div class="ap-bar-fill" :class="{ full: familyPct >= 95 }" :style="{ transform: `scaleX(${Math.max(0, Math.min(100, familyPct)) / 100})` }"></div></div>
               <div class="ap-nums">
                 <div><span class="ap-num-k">已用</span><span class="ap-num-v">{{ formatBytes(familyUsed) }}</span></div>
                 <div><span class="ap-num-k">剩余</span><span class="ap-num-v">{{ formatBytes(familyFree) }}</span></div>
                 <div><span class="ap-num-k">总容量</span><span class="ap-num-v">{{ formatBytes(familyTotal) }}</span></div>
               </div>
+            </template>
+            <template v-if="hasDownloadQuota">
+              <div class="ap-space-title ap-family-title">今日下载限额</div>
+              <div class="ap-qrow"><span class="ap-qpct">{{ downloadPct }}%</span><span class="ap-qhint">{{ downloadPct >= 100 ? '今日已用完' : '今日已下 / 限额' }}</span></div>
+              <div class="ap-bar"><div class="ap-bar-fill" :class="{ full: downloadPct >= 95 }" :style="{ transform: `scaleX(${Math.max(0, Math.min(100, downloadPct)) / 100})` }"></div></div>
+              <div class="ap-nums">
+                <div><span class="ap-num-k">今日已下</span><span class="ap-num-v">{{ formatBytes(downloadUsed) }}</span></div>
+                <div><span class="ap-num-k">今日剩余</span><span class="ap-num-v">{{ formatBytes(downloadFree) }}</span></div>
+                <div><span class="ap-num-k">每日上限</span><span class="ap-num-v">{{ formatBytes(downloadTotal) }}</span></div>
+              </div>
+              <div v-if="downloadQuota?.description" class="ap-qupdated">{{ downloadQuota.description }}</div>
             </template>
             <button class="btn sm ap-refresh" type="button" :disabled="refreshing" @click.stop="manualRefresh">
               <span v-if="refreshing" class="spin"></span>
@@ -310,7 +327,7 @@ onMounted(() => {
 .ap-qpct { font-size: 16px; font-weight: 700; color: var(--color-primary); }
 .ap-qhint { font-size: 11px; color: var(--text-tertiary); }
 .ap-bar { height: 6px; border-radius: 3px; background: var(--bg-subtle); overflow: hidden; margin: 6px 0 8px; }
-.ap-bar-fill { height: 100%; border-radius: 3px; background: var(--color-primary); transition: width var(--motion-normal) var(--motion-ease); }
+.ap-bar-fill { width: 100%; height: 100%; border-radius: 3px; background: var(--color-primary); transform-origin: left center; transition: transform var(--motion-normal) var(--motion-ease); }
 .ap-bar-fill.full { background: var(--color-error); }
 .ap-nums { display: flex; gap: 8px; }
 .ap-nums > div { flex: 1; display: flex; flex-direction: column; gap: 1px; }

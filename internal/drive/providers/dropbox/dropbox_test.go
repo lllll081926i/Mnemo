@@ -383,10 +383,13 @@ func TestDropboxExistingSharedLinkUsesObjectPagination(t *testing.T) {
 		case "/sharing/create_shared_link_with_settings":
 			return dropboxResponse(r, http.StatusConflict, `{"error_summary":"shared_link_already_exists/"}`), nil
 		case "/sharing/list_shared_links":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["cursor"] == "cursor-1" {
+				continueCalls++
+				return dropboxResponse(r, http.StatusOK, `{"links":[{"id":"sl-2","url":"https://www.dropbox.com/s/two","name":"other.mkv"}],"has_more":false}`), nil
+			}
 			return dropboxResponse(r, http.StatusOK, `{"links":[{"id":"sl-1","url":"https://www.dropbox.com/s/one","name":"movie.mkv","link_access_level":"public"}],"has_more":true,"cursor":"cursor-1"}`), nil
-		case "/sharing/list_shared_links/continue":
-			continueCalls++
-			return dropboxResponse(r, http.StatusOK, `{"links":[{"id":"sl-2","url":"https://www.dropbox.com/s/two","name":"other.mkv"}],"has_more":false}`), nil
 		case "/sharing/modify_shared_link_settings":
 			modifyCalls++
 			return dropboxResponse(r, http.StatusOK, `{"id":"sl-1","url":"https://www.dropbox.com/s/one","name":"movie.mkv","link_access_level":"password","expires":"2026-06-01T08:00:00Z"}`), nil

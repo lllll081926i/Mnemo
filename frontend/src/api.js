@@ -153,7 +153,12 @@ export function createShare(userId, driveId, params) { return driveCall('创建�
 export function cancelShare(entry) { return driveCall('取消分享', App.CancelShare(entry)) }
 export function uploadFiles(userId, driveId, parentId, conflictPolicy, paths) { return driveCall('添加上传任务', App.UploadFiles(userId, driveId, parentId, conflictPolicy, paths)) }
 export function validateUploadFiles(userId, driveId, paths) { return driveCall('检查上传文件', App.ValidateUploadFiles(userId, driveId, paths)) }
-export function saveCloudText(userId, driveId, parentId, fileName, content) { return driveCall('保存云端文件', App.SaveCloudTextFile(userId, driveId, parentId, fileName, content)) }
+export function saveCloudText(userId, driveId, parentId, fileName, content, encoding = '') {
+  if (encoding && typeof App.SaveCloudTextFileWithEncoding === 'function') {
+    return driveCall('保存云端文件', App.SaveCloudTextFileWithEncoding(userId, driveId, parentId, fileName, content, encoding))
+  }
+  return driveCall('保存云端文件', App.SaveCloudTextFile(userId, driveId, parentId, fileName, content))
+}
 export function migrateFiles(srcUser, srcDrive, dstUser, dstDrive, dstParent, fileIDs, move) {
   return driveCall('创建跨盘迁移任务', App.MigrateFiles(srcUser, srcDrive, dstUser, dstDrive, dstParent, fileIDs, move))
 }
@@ -215,17 +220,40 @@ export function getLogPath() { return App.GetLogPath() }
 export function clearLogs() { return App.ClearLogs() }
 export function exportLogs() { return App.ExportLogs() }
 
-// Cache RPCs share one queue so a clear cannot race a pending directory write.
-let cacheRpcTail = Promise.resolve()
-function enqueueCacheRpc(fn) {
-  const next = cacheRpcTail.catch(() => {}).then(fn)
-  cacheRpcTail = next.catch(() => {})
+// Cache RPC coordination:
+// - Reads run concurrently so background prewarm never head-of-line blocks foreground views.
+// - Writes serialize per key so updates for one directory stay ordered.
+// - ClearCache acts as a barrier over active writes so clear cannot race pending saves.
+let cacheClearBarrier = Promise.resolve()
+const cacheKeyTails = new Map()
+const activeCacheWrites = new Set()
+
+function enqueueCacheRead(fn) {
+  return cacheClearBarrier.catch(() => {}).then(fn)
+}
+
+function enqueueCacheWrite(key, fn) {
+  const prev = cacheKeyTails.get(key) || Promise.resolve()
+  const run = Promise.all([cacheClearBarrier.catch(() => {}), prev.catch(() => {})]).then(fn)
+  const tracked = run.catch(() => {})
+  cacheKeyTails.set(key, tracked)
+  activeCacheWrites.add(tracked)
+  tracked.finally(() => {
+    activeCacheWrites.delete(tracked)
+    if (cacheKeyTails.get(key) === tracked) cacheKeyTails.delete(key)
+  })
+  return run
+}
+
+export function GetDirectoryCache(key) { return enqueueCacheRead(() => App.GetDirectoryCache(key)) }
+export function SaveDirectoryCache(key, files) { return enqueueCacheWrite(key, () => App.SaveDirectoryCache(key, files)) }
+export function DeleteDirectoryCache(key) { return enqueueCacheWrite(key, () => App.DeleteDirectoryCache(key)) }
+export function ClearCache() {
+  const wait = Promise.all([cacheClearBarrier.catch(() => {}), ...activeCacheWrites])
+  const next = wait.then(() => App.ClearCache())
+  cacheClearBarrier = next.catch(() => {})
   return next
 }
-export function GetDirectoryCache(key) { return enqueueCacheRpc(() => App.GetDirectoryCache(key)) }
-export function SaveDirectoryCache(key, files) { return enqueueCacheRpc(() => App.SaveDirectoryCache(key, files)) }
-export function DeleteDirectoryCache(key) { return enqueueCacheRpc(() => App.DeleteDirectoryCache(key)) }
-export function ClearCache() { return enqueueCacheRpc(() => App.ClearCache()) }
 
 const ROOT_PREWARM_CONCURRENCY = 2
 const rootPrewarmTasks = new Map()
@@ -268,7 +296,7 @@ function prewarmRootAccount(account, providers) {
     // complete snapshot to the first page.
     const latest = await GetDirectoryCache(key)
     if (Array.isArray(latest)) return 'cached'
-    await enqueueCacheRpc(() => App.SaveDirectoryCachePage(key, files, nextMarker))
+    await enqueueCacheWrite(key, () => App.SaveDirectoryCachePage(key, files, nextMarker))
     return 'warmed'
   })().finally(() => rootPrewarmTasks.delete(key))
   rootPrewarmTasks.set(key, task)
@@ -545,7 +573,7 @@ const PREVIEW_TEXT_EXTS = new Set([
   'txt', 'md', 'markdown', 'json', 'json5', 'jsonc', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue',
   'go', 'py', 'pyw', 'rs', 'java', 'kt', 'c', 'cpp', 'cc', 'cxx', 'h', 'hpp', 'cs', 'php', 'rb', 'lua', 'swift',
   'css', 'scss', 'sass', 'less', 'html', 'htm', 'xml', 'svg', 'yaml', 'yml', 'toml', 'ini', 'conf', 'env', 'properties',
-  'log', 'sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1', 'sql', 'diff', 'patch', 'srt', 'vtt', 'ass', 'ssa', 'gitignore', 'dockerfile'
+  'log', 'sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1', 'sql', 'diff', 'patch', 'srt', 'vtt', 'ass', 'ssa', 'gitignore', 'dockerfile', 'csv', 'tsv'
 ])
 
 const VIDEO_EXTS = new Set([
@@ -564,10 +592,10 @@ const IMAGE_EXTS = new Set([
 // 下载提示。GIF 保留在图片白名单中，浏览器会原生播放其动画。
 const VIDEO_PREVIEW_EXTS = new Set(['mp4', 'm4v', 'webm', 'ogv', 'm3u8', 'mpd'])
 const AUDIO_PREVIEW_EXTS = new Set(['mp3', 'm4a', 'wav', 'ogg', 'opus', 'flac'])
-const IMAGE_PREVIEW_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'])
+const IMAGE_PREVIEW_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'avif', 'ico'])
 const VIDEO_PREVIEW_MIMES = new Set(['video/mp4', 'video/webm', 'video/ogg'])
 const AUDIO_PREVIEW_MIMES = new Set(['audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/opus', 'audio/flac'])
-const IMAGE_PREVIEW_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/bmp', 'image/webp'])
+const IMAGE_PREVIEW_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/bmp', 'image/webp', 'image/avif', 'image/x-icon'])
 
 function mimeOf(file) {
   return String(file?.mime_type || file?.mimeType || '').split(';', 1)[0].trim().toLowerCase()

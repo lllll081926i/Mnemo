@@ -68,3 +68,80 @@ func TestReauthorizationUpdatesOnlyExistingAccountAndSpace(t *testing.T) {
 		t.Fatalf("重新授权未保留原账号: %v", err)
 	}
 }
+
+func TestFinishReauthorizationMarksRefreshCached(t *testing.T) {
+	a := NewApp()
+	acc := &model.Account{
+		UserID:  "pikpak_reauth_cached",
+		DriveID: "pikpak:reauth_cached",
+		Token:   &model.TokenInfo{TokenFrom: "pikpak", AccessToken: "fresh"},
+	}
+	a.finishReauthorization(acc)
+	if !a.accountRefreshCached(acc.UserID) {
+		t.Fatal("finishReauthorization should mark account refresh cached to avoid immediate redundant token refresh")
+	}
+}
+
+func TestPikPakDailyDownloadQuotaTrackingAndReset(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeAcc := &model.Account{
+		UserID:  "pikpak_free_quota",
+		DriveID: "pikpak:free_quota",
+		Token: &model.TokenInfo{
+			TokenFrom:         model.ProviderPikpak,
+			TotalSize:         6 << 30,
+			UsedSize:          0,
+			DailyDownloadDate: "2000-01-01",
+			DailyDownloadUsed: 5 << 30,
+		},
+	}
+	vipAcc := &model.Account{
+		UserID:  "pikpak_vip_quota",
+		DriveID: "pikpak:vip_quota",
+		Token: &model.TokenInfo{
+			TokenFrom: model.ProviderPikpak,
+			TotalSize: 10 << 40,
+			VIPName:   "Platinum VIP",
+		},
+	}
+	if err := st.SaveAccount(freeAcc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAccount(vipAcc); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.store = st
+
+	// 跨日后免费账号当日已用应自动归零，且空盘 0 字节不误算为 100% 满。
+	syncAccountUsage(freeAcc)
+	if freeAcc.Usage == nil || freeAcc.Usage.Used != 0 || freeAcc.Usage.Size != 6<<30 {
+		t.Fatalf("empty disk usage corrupted: %+v", freeAcc.Usage)
+	}
+	if freeAcc.DownloadQuota == nil || freeAcc.DownloadQuota.Used != 0 || freeAcc.DownloadQuota.Size != 20<<30 {
+		t.Fatalf("unexpected initial daily quota: %+v", freeAcc.DownloadQuota)
+	}
+
+	// 记录下载增量 3 GiB，并校验持久化累加。
+	a.recordAccountDownloadBytes(freeAcc.UserID, 3<<30, false)
+	got, err := st.GetAccount(freeAcc.UserID)
+	if err != nil || got.DownloadQuota == nil || got.DownloadQuota.Used != 3<<30 {
+		t.Fatalf("after 3GiB download: %+v, err=%v", got.DownloadQuota, err)
+	}
+
+	// 触发限额命中后直接封顶至 20 GiB。
+	a.recordAccountDownloadBytes(freeAcc.UserID, 0, true)
+	got, err = st.GetAccount(freeAcc.UserID)
+	if err != nil || got.DownloadQuota == nil || got.DownloadQuota.Used != 20<<30 {
+		t.Fatalf("after limit hit: %+v, err=%v", got.DownloadQuota, err)
+	}
+
+	// VIP 账号不受免费 20 GiB 限额约束。
+	syncAccountUsage(vipAcc)
+	if vipAcc.DownloadQuota != nil {
+		t.Fatalf("VIP account should not have free daily download quota: %+v", vipAcc.DownloadQuota)
+	}
+}

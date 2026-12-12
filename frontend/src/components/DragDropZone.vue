@@ -1,9 +1,12 @@
 <script setup>
 // 桌面文件/文件夹拖拽上传容器（支持 Wails 原生 OnFileDrop 与 HTML5 拖拽）
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import { onFileDrop } from '../api'
 import UiIcon from './UiIcon.vue'
 
+const props = defineProps({
+  disabled: { type: Boolean, default: false },
+})
 const emit = defineEmits(['drop-files'])
 
 const isDragging = ref(false)
@@ -13,6 +16,7 @@ let unbindDrop = null
 
 function onDragEnter(e) {
   e.preventDefault()
+  if (props.disabled) return
   dragCounter++
   if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.includes('Files')) {
     isDragging.value = true
@@ -21,6 +25,7 @@ function onDragEnter(e) {
 
 function onDragLeave(e) {
   e.preventDefault()
+  if (props.disabled) return
   dragCounter--
   if (dragCounter <= 0) {
     dragCounter = 0
@@ -30,6 +35,10 @@ function onDragLeave(e) {
 
 function onDragOver(e) {
   e.preventDefault()
+  if (props.disabled) {
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+    return
+  }
   if (e.dataTransfer?.types?.includes('Files')) {
     e.dataTransfer.dropEffect = 'copy'
   }
@@ -39,6 +48,7 @@ function onDrop(e) {
   e.preventDefault()
   dragCounter = 0
   isDragging.value = false
+  if (props.disabled) return
 
   const dt = e.dataTransfer
   if (!dt || !dt.files || !dt.files.length) return
@@ -53,9 +63,11 @@ function onDrop(e) {
   }
 }
 
-onMounted(() => {
+function bindNativeDrop() {
+  if (unbindDrop) return
   // Wails v2 原生文件拖入监听
   unbindDrop = onFileDrop((x, y, paths) => {
+    if (props.disabled) return
     const rect = zone.value?.getBoundingClientRect()
     if (!rect || !rect.width || !rect.height || x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return
     isDragging.value = false
@@ -64,11 +76,21 @@ onMounted(() => {
       emit('drop-files', paths)
     }
   })
-})
+}
 
-onBeforeUnmount(() => {
-  if (typeof unbindDrop === 'function') unbindDrop()
-})
+function unbindNativeDrop() {
+  if (typeof unbindDrop === 'function') {
+    unbindDrop()
+    unbindDrop = null
+  }
+  isDragging.value = false
+  dragCounter = 0
+}
+
+onMounted(bindNativeDrop)
+onActivated(bindNativeDrop)
+onDeactivated(unbindNativeDrop)
+onBeforeUnmount(unbindNativeDrop)
 </script>
 
 <template>
