@@ -21,7 +21,6 @@ import UiSelect from '../components/UiSelect.vue'
 import TaskIssue from '../components/TaskIssue.vue'
 import TransferUploadRow from '../components/TransferUploadRow.vue'
 import TransferDownloadRow from '../components/TransferDownloadRow.vue'
-import TransferFolderDetails from '../components/TransferFolderDetails.vue'
 import TransferMigrateRow from '../components/TransferMigrateRow.vue'
 import TransferMigrateDetails from '../components/TransferMigrateDetails.vue'
 import { downProgress, downTaskStatus } from '../download-display'
@@ -282,22 +281,15 @@ const byKw = (list, nameFn) => {
 }
 const byAccount = (list) => filterUser.value ? list.filter((t) => t.user_id === filterUser.value) : list
 const byUploadAccount = (list) => filterUser.value ? list.filter((t) => t.user_id === filterUser.value || t.UserID === filterUser.value || (t.Info && t.Info.user_id === filterUser.value)) : list
-const visibleDownloads = computed(() => {
-  const groups = new Set(downloads.value.filter(task => task.isDir).map(task => task.id))
-  return downloads.value.filter(task => !task.groupId || !groups.has(task.groupId))
-})
-const downloadStatusBuckets = computed(() => {
-  const active = []
-  const done = []
-  for (const task of visibleDownloads.value) {
-    if (task.status === 'completed') done.push(task)
-    else active.push(task)
+
+const folderParentByID = computed(() => {
+  const map = new Map()
+  for (const task of downloads.value) {
+    if (task.isDir) map.set(task.id, task)
   }
-  return { active, done }
+  return map
 })
-const activeDownloads = computed(() => byKw(byAccount(downloadStatusBuckets.value.active), (t) => t.name))
-const doneDownloads = computed(() => byKw(byAccount(downloadStatusBuckets.value.done), (t) => t.name))
-const renderedDoneDownloads = computed(() => doneDownloads.value.slice(0, doneDownloadLimit.value))
+
 const groupChildrenByID = computed(() => {
   const groups = new Map()
   for (const task of downloads.value) {
@@ -308,20 +300,139 @@ const groupChildrenByID = computed(() => {
   return groups
 })
 const groupChildren = id => groupChildrenByID.value.get(id) || []
-const groupChildLimits = ref({})
+const collapsedFolderIds = ref(new Set())
 const failedGroupOnly = ref({})
-const openFolderIds = ref(new Set())
-function setFolderOpen(id, open) {
-  if (open) openFolderIds.value.add(id)
-  else openFolderIds.value.delete(id)
+
+function toggleFolderCollapsed(id) {
+  const next = new Set(collapsedFolderIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  collapsedFolderIds.value = next
 }
-function toggleFailedGroup(id) { failedGroupOnly.value = { ...failedGroupOnly.value, [id]: !failedGroupOnly.value[id] }; groupChildLimits.value = { ...groupChildLimits.value, [id]: 100 } }
-async function retryGroupChild(parent, child) {
-  if (!['failed', 'paused'].includes(child.status)) return
-  if (['paused', 'canceled'].includes(parent.status)) { emit('toast', '请先继续文件夹下载任务', 'warn'); return }
-  await resumeTask(child)
+function toggleFailedGroup(id) {
+  failedGroupOnly.value = { ...failedGroupOnly.value, [id]: !failedGroupOnly.value[id] }
 }
-function showMoreGroupChildren(id) { groupChildLimits.value = { ...groupChildLimits.value, [id]: (groupChildLimits.value[id] || 100) + 100 } }
+function folderNameOf(task) {
+  if (!task?.groupId) return ''
+  return folderParentByID.value.get(task.groupId)?.name || ''
+}
+function relativeChildPath(task) {
+  const parent = task?.groupId ? folderParentByID.value.get(task.groupId) : null
+  const full = String(task?.localPath || '')
+  const root = String(parent?.localPath || '')
+  if (!full || !root) return full
+  const normFull = full.replace(/\\/g, '/')
+  const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (normFull.toLowerCase().startsWith(normRoot.toLowerCase() + '/')) {
+    return normFull.slice(normRoot.length + 1)
+  }
+  return full
+}
+
+// 直观展示每一个文件的下载进度：
+// - 文件夹扫描出子文件后，直接展示所有子文件本身，而不是把文件藏在折叠文件夹壳里；
+// - 文件夹正在扫描且尚未产生子文件时，保留该文件夹扫描占位行以便追踪与取消。
+const flatDownloadItems = computed(() => {
+  const result = []
+  for (const task of downloads.value) {
+    if (task.isDir) {
+      const children = groupChildrenByID.value.get(task.id)
+      if (!children || children.length === 0) result.push(task)
+      continue
+    }
+    result.push(task)
+  }
+  return result
+})
+
+const downloadStatusBuckets = computed(() => {
+  const active = []
+  const done = []
+  for (const task of flatDownloadItems.value) {
+    if (task.status === 'completed') done.push(task)
+    else active.push(task)
+  }
+  return { active, done }
+})
+
+const activeDownloads = computed(() => byKw(byAccount(downloadStatusBuckets.value.active), (t) => `${t.name || ''} ${folderNameOf(t)} ${t.localPath || ''}`))
+const doneDownloads = computed(() => byKw(byAccount(downloadStatusBuckets.value.done), (t) => `${t.name || ''} ${folderNameOf(t)} ${t.localPath || ''}`))
+const renderedDoneDownloads = computed(() => doneDownloads.value.slice(0, doneDownloadLimit.value))
+
+// 正在下载的直观分组视图：文件夹批次顶部附带总进度栏 + 默认直接展开所有子文件行；单文件直接平铺显示。
+const activeDownloadSections = computed(() => {
+  const sections = []
+  const groupSections = new Map()
+  for (const task of activeDownloads.value) {
+    const parent = task.groupId ? folderParentByID.value.get(task.groupId) : null
+    if (parent) {
+      let sec = groupSections.get(parent.id)
+      if (!sec) {
+        const allChildren = groupChildrenByID.value.get(parent.id) || []
+        const completedCount = allChildren.filter(c => c.status === 'completed').length
+        const failedCount = allChildren.filter(c => c.status === 'failed' || c.status === 'canceled').length
+        const speed = allChildren.reduce((sum, c) => sum + (c.status === 'downloading' ? (Number(c.speed) || 0) : 0), 0)
+        sec = {
+          kind: 'group',
+          id: parent.id,
+          parent,
+          totalCount: Math.max(allChildren.length, Number(parent.totalFiles) || 0),
+          completedCount,
+          failedCount,
+          speed,
+          items: [],
+        }
+        groupSections.set(parent.id, sec)
+        sections.push(sec)
+      }
+      sec.items.push(task)
+    } else {
+      sections.push({ kind: 'single', id: task.id, task })
+    }
+  }
+  return sections
+})
+
+function visibleSectionItems(section) {
+  if (!failedGroupOnly.value[section.id]) return section.items
+  return section.items.filter(item => item.status === 'failed' || item.status === 'canceled')
+}
+
+const downloadSummary = computed(() => {
+  let speed = 0
+  let running = 0
+  let queued = 0
+  let paused = 0
+  let failed = 0
+  for (const task of activeDownloads.value) {
+    if (task.status === 'downloading') {
+      running++
+      speed += Number(task.speed) || 0
+    } else if (task.status === 'queued') queued++
+    else if (task.status === 'paused') paused++
+    else if (task.status === 'failed') failed++
+  }
+  return { speed, running, queued, paused, failed, total: activeDownloads.value.length }
+})
+
+function folderGroupPausable(section) {
+  return section.items.some(t => t.status === 'downloading' || t.status === 'queued')
+}
+function folderGroupResumable(section) {
+  return section.items.some(t => t.status === 'paused' || t.status === 'failed')
+}
+async function pauseFolderGroup(section) {
+  await pauseTask(section.parent)
+}
+async function resumeFolderGroup(section) {
+  await resumeTask(section.parent)
+}
+function removeFolderGroup(section) {
+  const hasRunning = section.items.some(t => t.status === 'downloading' || t.status === 'queued')
+  const run = () => removeTask(section.parent)
+  if (!hasRunning) return run()
+  askConfirm(`确定移除文件夹下载任务「${section.parent.name}」及其所有未完成文件？正在下载的部分将被停止并清理。`, run, { danger: true, title: '移除文件夹下载', okText: '移除全部' })
+}
 const uploadStatusBuckets = computed(() => {
   const active = []
   const done = []
@@ -1286,21 +1397,36 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="toppanarea">
-            <div class="sel-all-wrap">
-              <button class="btn-circle" :class="{ on: allActiveSelected }" title="全选" @click="toggleSelectAllActive">
-                <UiIcon :name="allActiveSelected ? 'minus' : 'check'" :size="15" />
+          <div class="dl-summary-bar">
+            <div class="dl-summary-left">
+              <button
+                type="button"
+                class="btn-check"
+                :class="{ on: allActiveSelected }"
+                :aria-label="allActiveSelected ? '取消全选' : '全选'"
+                title="全选"
+                @click="toggleSelectAllActive"
+              >
+                <UiIcon v-if="allActiveSelected" name="check" :size="11" />
               </button>
+              <span class="dl-summary-count">
+                <template v-if="selectedIds.size">已选 {{ selectedIds.size }} 项 / </template>
+                共 {{ activeDownloads.length }} 个文件
+              </span>
+              <span v-if="downloadSummary.running" class="dl-stat-chip running"><i class="dot"></i>下载中 {{ downloadSummary.running }}</span>
+              <span v-if="downloadSummary.queued" class="dl-stat-chip queued">排队 {{ downloadSummary.queued }}</span>
+              <span v-if="downloadSummary.paused" class="dl-stat-chip paused">已暂停 {{ downloadSummary.paused }}</span>
+              <span v-if="downloadSummary.failed" class="dl-stat-chip failed">失败 {{ downloadSummary.failed }}</span>
             </div>
-            <div class="selectInfo">{{ selectedIds.size ? `已选 ${selectedIds.size} 项 / ` : '' }}共 {{ activeDownloads.length }} 项</div>
-            <div class="toolbar-spacer"></div>
-            <div class="cell" style="width:88px">大小</div>
-            <div class="cell" style="width:212px">进度</div>
-            <div class="cell" style="width:86px">速度</div>
-            <div class="cell" style="width:80px">操作</div>
+            <div class="dl-summary-right">
+              <span v-if="downloadSummary.speed > 0" class="dl-total-speed">
+                <UiIcon name="download" :size="13" />
+                <strong>{{ formatSpeed(downloadSummary.speed) }}</strong>
+              </span>
+            </div>
           </div>
 
-          <div class="file-list">
+          <div class="file-list dl-list">
             <div v-if="loading && !activeDownloads.length" class="skeleton-pulse">
               <div v-for="i in 5" :key="i" class="skeleton-row">
                 <div class="skeleton skeleton-icon"></div>
@@ -1310,38 +1436,90 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <template v-else>
-              <TransferDownloadRow
-                v-for="task in activeDownloads"
-                :key="task.id"
-                :task="task"
-                :selected="selectedIds.has(task.id)"
-                @select="onItemClick($event, task.id)"
-                @toggle="toggleSelect(task.id)"
-                @context="onCtx($event, task)"
-                @prioritize="prioritizeTask"
-                @pause="pauseTask"
-                @resume="resumeTask"
-                @reveal="reveal"
-                @cancel="cancelTask"
-                @remove="removeTask"
-              >
-                <TransferFolderDetails
-                  v-if="task.isDir && groupChildren(task.id).length"
-                  :children="groupChildren(task.id)"
-                  :open="openFolderIds.has(task.id)"
-                  :failed-only="failedGroupOnly[task.id]"
-                  :limit="groupChildLimits[task.id] || 100"
-                  track-progress
-                  @toggle="setFolderOpen(task.id, $event)"
-                  @filter="toggleFailedGroup(task.id)"
-                  @more="showMoreGroupChildren(task.id)"
-                  @retry="retryGroupChild(task, $event)"
+              <template v-for="section in activeDownloadSections" :key="section.id">
+                <div v-if="section.kind === 'group'" class="dl-folder-group">
+                  <div class="dl-folder-head">
+                    <button
+                      type="button"
+                      class="dl-folder-toggle"
+                      :aria-expanded="!collapsedFolderIds.has(section.id)"
+                      @click="toggleFolderCollapsed(section.id)"
+                    >
+                      <UiIcon :name="collapsedFolderIds.has(section.id) ? 'chevron-right' : 'chevron-down'" :size="14" />
+                      <UiIcon name="folder" :size="16" class="ft-folder" />
+                      <span class="dl-folder-title" :title="section.parent.localPath || section.parent.name">{{ section.parent.name }}</span>
+                    </button>
+                    <span class="dl-folder-stats">
+                      <template v-if="!section.parent.scanDone">正在扫描 · </template>
+                      已完成 {{ section.completedCount }} / {{ section.totalCount }} 个文件
+                      <template v-if="section.failedCount"> · <span class="dl-stat-err">失败 {{ section.failedCount }}</span></template>
+                    </span>
+                    <div class="dl-folder-progress">
+                      <div class="dl-bar compact">
+                        <div
+                          class="dl-bar-fill"
+                          :class="section.failedCount && !folderGroupPausable(section) ? 'error' : 'active'"
+                          :style="{ '--progress': (section.totalCount > 0 ? Math.min(1, section.completedCount / section.totalCount) : downProgress(section.parent) / 100) }"
+                        ></div>
+                      </div>
+                      <span class="dl-folder-pct">{{ downProgress(section.parent) }}%</span>
+                    </div>
+                    <span v-if="section.speed > 0" class="dl-folder-speed">{{ formatSpeed(section.speed) }}</span>
+                    <div class="dl-folder-actions">
+                      <button
+                        v-if="section.failedCount > 0"
+                        type="button"
+                        class="tbtn xs"
+                        @click="toggleFailedGroup(section.id)"
+                      >{{ failedGroupOnly[section.id] ? '显示全部' : `只看失败 (${section.failedCount})` }}</button>
+                      <button v-if="folderGroupPausable(section)" type="button" class="btn-circle" title="暂停此文件夹" @click="pauseFolderGroup(section)"><UiIcon name="pause" :size="13" /></button>
+                      <button v-if="folderGroupResumable(section)" type="button" class="btn-circle" title="继续此文件夹" @click="resumeFolderGroup(section)"><UiIcon name="play" :size="13" /></button>
+                      <button v-if="section.parent.localPath" type="button" class="btn-circle" title="打开本地文件夹" @click="reveal(section.parent)"><UiIcon name="folder" :size="13" /></button>
+                      <button type="button" class="btn-circle danger" title="移除整组下载" @click="removeFolderGroup(section)"><UiIcon name="x-circle" :size="13" /></button>
+                    </div>
+                  </div>
+                  <div v-if="!collapsedFolderIds.has(section.id)" class="dl-folder-items">
+                    <TransferDownloadRow
+                      v-for="task in visibleSectionItems(section)"
+                      :key="task.id"
+                      :task="task"
+                      :selected="selectedIds.has(task.id)"
+                      :folder-name="section.parent.name"
+                      :relative-path="relativeChildPath(task)"
+                      nested
+                      @select="onItemClick($event, task.id)"
+                      @toggle="toggleSelect(task.id)"
+                      @context="onCtx($event, task)"
+                      @prioritize="prioritizeTask"
+                      @pause="pauseTask"
+                      @resume="resumeTask"
+                      @open="openFile"
+                      @reveal="reveal"
+                      @cancel="cancelTask"
+                      @remove="removeTask"
+                    />
+                  </div>
+                </div>
+                <TransferDownloadRow
+                  v-else
+                  :task="section.task"
+                  :selected="selectedIds.has(section.task.id)"
+                  @select="onItemClick($event, section.task.id)"
+                  @toggle="toggleSelect(section.task.id)"
+                  @context="onCtx($event, section.task)"
+                  @prioritize="prioritizeTask"
+                  @pause="pauseTask"
+                  @resume="resumeTask"
+                  @open="openFile"
+                  @reveal="reveal"
+                  @cancel="cancelTask"
+                  @remove="removeTask"
                 />
-              </TransferDownloadRow>
+              </template>
               <div v-if="!activeDownloads.length" class="workspace-empty-state">
                 <UiIcon name="download" :size="36" />
                 <span class="wes-title">暂无正在下载的任务</span>
-                <span class="wes-desc">在网盘中选中文件后点击「下载」，任务会显示在这里。</span>
+                <span class="wes-desc">在网盘中选中文件或文件夹后点击「下载」，每个文件的实时进度会直接展开显示在这里。</span>
               </div>
             </template>
           </div>
@@ -1362,37 +1540,26 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </div>
-          <div class="file-list">
-              <div v-for="t in renderedDoneDownloads" :key="t.id" class="taskrow" @contextmenu.prevent="onCtx($event, t)">
-                <div class="rangselect"></div>
-                <div class="fileicon" :class="'ft-' + iconOf({ name: t.name })"><UiIcon :name="iconOf({ name: t.name })" :size="20" /></div>
-                <div class="filename">
-                  <div :title="t.localPath || ''">{{ t.name || t.url || t.id }}</div>
-                  <div class="fsub">{{ t.isDir ? `${t.completedFiles || 0} 个文件 · ${t.localPath || ''}` : t.localPath || '' }}<template v-if="t.updated"> · {{ formatTime(t.updated) }}</template></div>
-                  <TransferFolderDetails
-                    v-if="t.isDir && groupChildren(t.id).length"
-                    :children="groupChildren(t.id)"
-                    :open="openFolderIds.has(t.id)"
-                    :failed-only="failedGroupOnly[t.id]"
-                    :limit="groupChildLimits[t.id] || 100"
-                    @toggle="setFolderOpen(t.id, $event)"
-                    @filter="toggleFailedGroup(t.id)"
-                    @more="showMoreGroupChildren(t.id)"
-                    @retry="retryGroupChild(t, $event)"
-                  />
-                </div>
-                <div class="filesize">{{ formatBytes(t.size) }}</div>
-                <div class="downprogress">
-                  <div class="transfering-state">
-                    <p class="text-state">
-                      <span>{{ downloadVerifications[t.id] ? (downloadVerifications[t.id].status === 'hash' ? '哈希已校验' : downloadVerifications[t.id].status === 'size' ? '大小一致' : '校验异常') : '已完成' }}</span>
-                      <span>100%</span>
-                    </p>
-                    <div class="progress-total"><div class="progress-current" :class="downloadVerifications[t.id]?.status === 'mismatch' || downloadVerifications[t.id]?.status === 'missing' ? 'warning' : 'succeed'"></div></div>
+          <div class="file-list dl-list">
+              <div v-for="t in renderedDoneDownloads" :key="t.id" class="taskrow dl-row dl-done-row" @contextmenu.prevent="onCtx($event, t)">
+                <div class="dl-icon-badge" :class="'ft-' + (t.isDir ? 'folder' : iconOf({ name: t.name }))"><UiIcon :name="t.isDir ? 'folder' : iconOf({ name: t.name })" :size="19" /></div>
+                <div class="dl-main">
+                  <div class="dl-name-line">
+                    <span class="dl-name" :title="t.localPath || ''">{{ t.name || t.url || t.id }}</span>
+                    <span v-if="folderNameOf(t)" class="dl-folder-pill" :title="`来自文件夹：${folderNameOf(t)}`">
+                      <UiIcon name="folder" :size="11" />
+                      <span>{{ folderNameOf(t) }}</span>
+                    </span>
                   </div>
+                  <div class="dl-sub">{{ relativeChildPath(t) || t.localPath || '' }}<template v-if="t.updated"> · {{ formatTime(t.updated) }}</template></div>
                 </div>
-                <div class="downspeed"></div>
-                <div class="tactions">
+                <div class="dl-done-meta">
+                  <span class="dl-size-text">{{ formatBytes(t.size) }}</span>
+                  <span class="badge" :class="downloadVerifications[t.id]?.status === 'mismatch' || downloadVerifications[t.id]?.status === 'missing' ? 'warn' : 'success'">
+                    {{ downloadVerifications[t.id] ? (downloadVerifications[t.id].status === 'hash' ? '哈希已校验' : downloadVerifications[t.id].status === 'size' ? '大小一致' : '校验异常') : '已完成' }}
+                  </span>
+                </div>
+                <div class="tactions dl-actions">
                   <button v-if="t.localPath && !t.isDir" class="btn-circle" :disabled="verifyingDownloadIds.has(t.id)" :title="downloadVerifications[t.id]?.detail || '校验本地文件完整性'" @click="verifyDownloadTask(t)">
                     <span v-if="verifyingDownloadIds.has(t.id)" class="spin"></span>
                     <UiIcon v-else name="check" :size="14" />

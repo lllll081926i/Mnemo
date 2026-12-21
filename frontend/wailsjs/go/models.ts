@@ -887,9 +887,16 @@ export namespace model {
 	    used_size?: number;
 	    total_size?: number;
 	    free_size?: number;
+	    quota_unlimited?: boolean;
 	    family_used_size?: number;
 	    family_total_size?: number;
 	    family_quota_separated?: boolean;
+	    daily_download_date?: string;
+	    daily_download_used?: number;
+	    daily_download_limit?: number;
+	    monthly_download_month?: string;
+	    monthly_download_used?: number;
+	    monthly_download_limit?: number;
 	    vipname?: string;
 	    vipIcon?: string;
 	    vipexpire?: string;
@@ -936,9 +943,16 @@ export namespace model {
 	        this.used_size = source["used_size"];
 	        this.total_size = source["total_size"];
 	        this.free_size = source["free_size"];
+	        this.quota_unlimited = source["quota_unlimited"];
 	        this.family_used_size = source["family_used_size"];
 	        this.family_total_size = source["family_total_size"];
 	        this.family_quota_separated = source["family_quota_separated"];
+	        this.daily_download_date = source["daily_download_date"];
+	        this.daily_download_used = source["daily_download_used"];
+	        this.daily_download_limit = source["daily_download_limit"];
+	        this.monthly_download_month = source["monthly_download_month"];
+	        this.monthly_download_used = source["monthly_download_used"];
+	        this.monthly_download_limit = source["monthly_download_limit"];
 	        this.vipname = source["vipname"];
 	        this.vipIcon = source["vipIcon"];
 	        this.vipexpire = source["vipexpire"];
@@ -994,6 +1008,8 @@ export namespace model {
 	    custom_icon?: string;
 	    usage?: Quota;
 	    family_usage?: Quota;
+	    download_quota?: Quota;
+	    monthly_download_quota?: Quota;
 	
 	    static createFrom(source: any = {}) {
 	        return new Account(source);
@@ -1013,6 +1029,8 @@ export namespace model {
 	        this.custom_icon = source["custom_icon"];
 	        this.usage = this.convertValues(source["usage"], Quota);
 	        this.family_usage = this.convertValues(source["family_usage"], Quota);
+	        this.download_quota = this.convertValues(source["download_quota"], Quota);
+	        this.monthly_download_quota = this.convertValues(source["monthly_download_quota"], Quota);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" fill="none">
-  <rect width="80" height="80" rx="18" fill="#FFFFFF"/>
+  <rect width="80" height="80" fill="#FFFFFF"/>
+  <g data-circle-safe="1" transform="translate(40 40) scale(0.84) translate(-40 -40)">
   <g transform="matrix(0.72 0 0 0.72 3.3 3.3)">
     
 <!-- SVG created with Arrow, by QuiverAI (https://quiver.ai) -->
@@ -54,5 +55,6 @@
   <polygon class="cls-7" points="29.4 49.1 29.6 49.6 46.9 59 48.1 59 48.1 86.9 48.7 86.9 48.7 59"/>
   <polygon class="cls-7" points="51.7 59 51.8 87 52.4 86.6 52.4 59.4 70.8 49.7 70.8 49.3"/>
 
+  </g>
   </g>
 </svg>

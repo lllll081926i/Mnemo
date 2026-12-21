@@ -25,6 +25,7 @@ export const driveIcons = [
   { id: 'pcloud-us.svg', label: 'pCloud (US)' },
   { id: 's3.svg', label: 'S3' },
   { id: 'webdav.svg', label: 'WebDAV' },
+  { id: 'mui.svg', label: 'MUI', keywords: 'material ui' },
   { id: 'box.svg', label: 'Box' },
   { id: 'mega.svg', label: 'MEGA' },
   { id: 'protondrive.svg', label: 'Proton Drive' },

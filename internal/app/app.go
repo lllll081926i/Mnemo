@@ -901,6 +901,20 @@ func (a *App) SetAccountCustomMeta(userID, customName, customIcon string) (*mode
 	return updated, nil
 }
 
+// ValidateMountedConnection tests a mounted storage connection (webdav/s3)
+// without persisting the account, returning a descriptive error on failure.
+func (a *App) ValidateMountedConnection(provider string, conn model.ConnConfig) error {
+	if provider != model.ProviderWebdav && provider != model.ProviderS3 {
+		return fmt.Errorf("仅支持挂载存储: %s", provider)
+	}
+	if err := drive.ValidateConnection(provider, &conn); err != nil {
+		logging.Warn("mounted connection probe failed", "provider", provider, "endpoint_host", urlHost(conn.Endpoint), "error", err)
+		return fmt.Errorf("连接测试失败: %w", err)
+	}
+	logging.Info("mounted connection probe succeeded", "provider", provider, "endpoint_host", urlHost(conn.Endpoint))
+	return nil
+}
+
 // ValidateMountedWrite performs an explicitly requested S3 write probe. It
 // does not persist an account or run during the normal login check.
 func (a *App) ValidateMountedWrite(provider string, conn model.ConnConfig) error {
@@ -976,6 +990,10 @@ func todayDateKey() string {
 	return time.Now().Format("2006-01-02")
 }
 
+func currentMonthKey() string {
+	return time.Now().Format("2006-01")
+}
+
 func defaultDailyDownloadLimit(acc *model.Account) int64 {
 	if acc == nil || acc.Token == nil {
 		return 0
@@ -983,9 +1001,23 @@ func defaultDailyDownloadLimit(acc *model.Account) int64 {
 	if acc.Token.DailyDownloadLimit > 0 {
 		return acc.Token.DailyDownloadLimit
 	}
-	// PikPak 免费账号（无 VIP 且总空间 < 1 TB）每日下载流量限额 20 GB；VIP 账号不设限。
+	// PikPak 免费账号（无 VIP 且总空间 < 1 TB）每日下载流量限额 20 GB；VIP 账号不设日限额。
 	if acc.Provider() == model.ProviderPikpak && strings.TrimSpace(acc.Token.VIPName) == "" && acc.Token.TotalSize < 1<<40 {
 		return 20 << 30
+	}
+	return 0
+}
+
+func defaultMonthlyDownloadLimit(acc *model.Account) int64 {
+	if acc == nil || acc.Token == nil {
+		return 0
+	}
+	if acc.Token.MonthlyDownloadLimit > 0 {
+		return acc.Token.MonthlyDownloadLimit
+	}
+	// PikPak 全账号（免费与会员）每月基础下行传输配额 4 TiB（自然月 1 日重置）。
+	if acc.Provider() == model.ProviderPikpak {
+		return 4 << 40
 	}
 	return 0
 }
@@ -1006,28 +1038,48 @@ func (a *App) recordAccountDownloadBytes(userID string, delta int64, limitHit bo
 	if err != nil || acc == nil || acc.Token == nil {
 		return
 	}
-	limit := defaultDailyDownloadLimit(acc)
-	if limit <= 0 {
+	dailyLimit := defaultDailyDownloadLimit(acc)
+	monthlyLimit := defaultMonthlyDownloadLimit(acc)
+	if dailyLimit <= 0 && monthlyLimit <= 0 {
 		return
 	}
-	today := todayDateKey()
-	if acc.Token.DailyDownloadDate != today {
-		acc.Token.DailyDownloadDate = today
-		acc.Token.DailyDownloadUsed = 0
+	if dailyLimit > 0 {
+		today := todayDateKey()
+		if acc.Token.DailyDownloadDate != today {
+			acc.Token.DailyDownloadDate = today
+			acc.Token.DailyDownloadUsed = 0
+		}
+		acc.Token.DailyDownloadLimit = dailyLimit
+		if delta > 0 {
+			acc.Token.DailyDownloadUsed += delta
+		}
+		if limitHit && acc.Token.DailyDownloadUsed < dailyLimit {
+			acc.Token.DailyDownloadUsed = dailyLimit
+		}
+		if acc.Token.DailyDownloadUsed > dailyLimit {
+			acc.Token.DailyDownloadUsed = dailyLimit
+		}
 	}
-	acc.Token.DailyDownloadLimit = limit
-	if delta > 0 {
-		acc.Token.DailyDownloadUsed += delta
-	}
-	if limitHit && acc.Token.DailyDownloadUsed < limit {
-		acc.Token.DailyDownloadUsed = limit
-	}
-	if acc.Token.DailyDownloadUsed > limit {
-		acc.Token.DailyDownloadUsed = limit
+	if monthlyLimit > 0 {
+		month := currentMonthKey()
+		if acc.Token.MonthlyDownloadMonth != month {
+			acc.Token.MonthlyDownloadMonth = month
+			acc.Token.MonthlyDownloadUsed = 0
+		}
+		acc.Token.MonthlyDownloadLimit = monthlyLimit
+		if delta > 0 {
+			acc.Token.MonthlyDownloadUsed += delta
+		}
+		if limitHit && dailyLimit == 0 && acc.Token.MonthlyDownloadUsed < monthlyLimit {
+			acc.Token.MonthlyDownloadUsed = monthlyLimit
+		}
+		if acc.Token.MonthlyDownloadUsed > monthlyLimit {
+			acc.Token.MonthlyDownloadUsed = monthlyLimit
+		}
 	}
 	syncAccountUsage(acc)
 	if err := st.SaveAccount(acc); err != nil {
-		logging.Warn("daily download quota persistence failed", "account_id", redactID(userID), "error", err)
+		logging.Warn("download quota persistence failed", "account_id", redactID(userID), "error", err)
 		return
 	}
 	a.emit("account:changed", acc)
@@ -1064,6 +1116,28 @@ func syncAccountUsage(acc *model.Account) {
 		}
 	} else {
 		acc.DownloadQuota = nil
+	}
+	if monthlyLimit := defaultMonthlyDownloadLimit(acc); monthlyLimit > 0 {
+		month := currentMonthKey()
+		used := int64(0)
+		if acc.Token.MonthlyDownloadMonth == month && acc.Token.MonthlyDownloadUsed > 0 {
+			used = min(acc.Token.MonthlyDownloadUsed, monthlyLimit)
+		}
+		desc := "自然月下行下载限额（每月 1 日重置）"
+		if used >= monthlyLimit {
+			desc = "本月下行下载额度已用完，请下月重置后重试或购买流量包"
+		}
+		acc.MonthlyDownloadQuota = &model.Quota{
+			Type:        "monthly_download",
+			Status:      "available",
+			Size:        monthlyLimit,
+			SizeStr:     model.FormatBytes(monthlyLimit),
+			Used:        used,
+			UsedStr:     model.FormatBytes(used),
+			Description: desc,
+		}
+	} else {
+		acc.MonthlyDownloadQuota = nil
 	}
 	if acc.Usage == nil {
 		acc.Usage = &model.Quota{Type: "account", Status: "unknown"}

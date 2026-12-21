@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" fill="#F4F9FF"/>
+  <!-- MUI 官方几何 M 品牌标志（#007FFF / #0059B2），严格居中于圆形安全区 -->
+  <g transform="translate(13 17) scale(1.58)">
+    <path d="M0 1.4v10.2l3.4 2v-6.8l6 3.5v-3.9L0 1.4Z" fill="#007FFF"/>
+    <path d="M18.8 1.4L9.4 6.4v3.9l6-3.5v4.8l-4 2.3v3.9l7.4-4.3V1.4Z" fill="#0059B2"/>
+    <path d="M11.4 17.8l7.4 4.3 5.2-3v-3.9l-5.2 3-4-2.3v-3.9l-3.4 2v3.8Z" fill="#007FFF"/>
+    <path d="M20.6 7.4v3.9L24 9.3V5.4l-3.4 2Z" fill="#0059B2"/>
+  </g>
+</svg>

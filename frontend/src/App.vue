@@ -697,6 +697,9 @@ onBeforeUnmount(() => {
       <div class="kv-row" v-if="infoAcc.download_quota && infoAcc.download_quota.size">
         <span class="kv-label">今日下载</span><span>{{ infoAcc.download_quota.usedStr }} / {{ infoAcc.download_quota.sizeStr }}</span>
       </div>
+      <div class="kv-row" v-if="infoAcc.monthly_download_quota && infoAcc.monthly_download_quota.size">
+        <span class="kv-label">本月下载</span><span>{{ infoAcc.monthly_download_quota.usedStr }} / {{ infoAcc.monthly_download_quota.sizeStr }}</span>
+      </div>
       <div class="kv-row" v-if="infoAcc.token && infoAcc.token.vipname">
         <span class="kv-label">会员</span><span class="badge primary">{{ infoAcc.token.vipname }}</span>
       </div>

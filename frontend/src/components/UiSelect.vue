@@ -262,9 +262,10 @@ onBeforeUnmount(unbindListeners)
   --uiselect-offset: -4px;
 }
 .uiselect-drop[data-placement="up"] { transform-origin: bottom center; --uiselect-offset: 4px; }
-.uiselect-popup-enter-active { transition: opacity 100ms var(--motion-ease), transform 150ms var(--motion-glide); }
-.uiselect-popup-leave-active { transition: opacity 90ms var(--motion-ease), transform 100ms var(--motion-glide); pointer-events: none; }
-.uiselect-popup-enter-from, .uiselect-popup-leave-to { opacity: 0; transform: translateY(var(--uiselect-offset)) scale(.99); }
+.uiselect-popup-enter-active { transition: opacity 150ms var(--motion-ease), transform 280ms var(--motion-spring); }
+.uiselect-popup-leave-active { transition: opacity 110ms var(--motion-ease), transform 130ms var(--motion-ease); pointer-events: none; }
+.uiselect-popup-enter-from { opacity: 0; transform: translateY(var(--uiselect-offset)) scale(.93); }
+.uiselect-popup-leave-to { opacity: 0; transform: translateY(var(--uiselect-offset)) scale(.97); }
 @media (prefers-reduced-motion: reduce) {
   .uiselect-popup-enter-active, .uiselect-popup-leave-active { transition: none; }
   .uiselect-popup-enter-from, .uiselect-popup-leave-to { transform: none; }

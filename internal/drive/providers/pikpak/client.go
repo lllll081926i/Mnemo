@@ -304,6 +304,8 @@ const (
 	pikpakRiskControlCooldownSeconds = 10 * 60
 	// PikPakFreeDailyDownloadLimit is PikPak's 20 GiB daily download traffic cap for free users.
 	PikPakFreeDailyDownloadLimit int64 = 20 << 30
+	// PikPakMonthlyDownloadLimit is PikPak's 4 TiB monthly basic downstream transfer quota for all accounts.
+	PikPakMonthlyDownloadLimit int64 = 4 << 40
 )
 
 // PikPakAccessProhibitedError marks a provider-side risk-control block. It is

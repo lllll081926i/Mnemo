@@ -39,11 +39,13 @@ const tok = ref(props.account ? (props.account.token || {}) : {})
 const quota = ref(props.account ? (props.account.usage || null) : null)
 const familyQuota = ref(props.account ? (props.account.family_usage || null) : null)
 const downloadQuota = ref(props.account ? (props.account.download_quota || null) : null)
+const monthlyDownloadQuota = ref(props.account ? (props.account.monthly_download_quota || null) : null)
 watch(() => props.account, (a) => {
   tok.value = a ? (a.token || {}) : {}
   quota.value = a ? (a.usage || null) : null
   familyQuota.value = a ? (a.family_usage || null) : null
   downloadQuota.value = a ? (a.download_quota || null) : null
+  monthlyDownloadQuota.value = a ? (a.monthly_download_quota || null) : null
   refreshError.value = false
 })
 
@@ -77,6 +79,11 @@ const hasDownloadQuota = computed(() => downloadTotal.value > 0)
 const downloadUsed = computed(() => Math.min(downloadTotal.value, Math.max(0, Number(downloadQuota.value?.used) || 0)))
 const downloadFree = computed(() => Math.max(0, downloadTotal.value - downloadUsed.value))
 const downloadPct = computed(() => hasDownloadQuota.value ? Math.min(100, Math.round((downloadUsed.value / downloadTotal.value) * 100)) : 0)
+const monthlyDownloadTotal = computed(() => Math.max(0, Number(monthlyDownloadQuota.value?.size) || 0))
+const hasMonthlyDownloadQuota = computed(() => monthlyDownloadTotal.value > 0)
+const monthlyDownloadUsed = computed(() => Math.min(monthlyDownloadTotal.value, Math.max(0, Number(monthlyDownloadQuota.value?.used) || 0)))
+const monthlyDownloadFree = computed(() => Math.max(0, monthlyDownloadTotal.value - monthlyDownloadUsed.value))
+const monthlyDownloadPct = computed(() => hasMonthlyDownloadQuota.value ? Math.min(100, Math.round((monthlyDownloadUsed.value / monthlyDownloadTotal.value) * 100)) : 0)
 const quotaStatus = computed(() => String(quota.value?.status || (hasQuota.value ? 'available' : 'unknown')))
 const quotaStatusText = computed(() => {
   if (quota.value?.type === 'unlimited') return '空间不限量'
@@ -171,6 +178,7 @@ async function syncQuota(force = false) {
       quota.value = acc.usage || null
       familyQuota.value = acc.family_usage || null
       downloadQuota.value = acc.download_quota || null
+      monthlyDownloadQuota.value = acc.monthly_download_quota || null
       recordAccountHealth(snapUid)
     }
     return acc
@@ -213,9 +221,9 @@ onMounted(() => {
     @keydown.enter.prevent="onEnter"
     @keydown.space.prevent="onEnter"
   >
-    <div class="ava-circle">
+    <div class="ava-circle" :class="{ 'is-provider-icon': !(avatar && !avatarFailed) && !!providerIcon }">
       <img v-if="avatar && !avatarFailed" :src="avatar" alt="" class="ava-img" @error="avatarFailed = true" />
-      <img v-else-if="providerIcon" :src="providerIcon" alt="" class="ava-img" />
+      <img v-else-if="providerIcon" :src="providerIcon" alt="" class="ava-img ava-provider-img" />
       <span v-else class="ava-text">{{ avatarText }}</span>
     </div>
 
@@ -233,9 +241,9 @@ onMounted(() => {
           @focusout="onPopFocusOut"
         >
           <div class="ap-head">
-            <div class="ava-circle sm">
+            <div class="ava-circle sm" :class="{ 'is-provider-icon': !(avatar && !avatarFailed) && !!providerIcon }">
               <img v-if="avatar && !avatarFailed" :src="avatar" alt="" class="ava-img" @error="avatarFailed = true" />
-              <img v-else-if="providerIcon" :src="providerIcon" alt="" class="ava-img" />
+              <img v-else-if="providerIcon" :src="providerIcon" alt="" class="ava-img ava-provider-img" />
               <span v-else class="ava-text">{{ avatarText }}</span>
             </div>
             <div class="ap-meta">
@@ -272,8 +280,8 @@ onMounted(() => {
               </div>
             </template>
             <template v-if="hasDownloadQuota">
-              <div class="ap-space-title ap-family-title">今日下载限额</div>
-              <div class="ap-qrow"><span class="ap-qpct">{{ downloadPct }}%</span><span class="ap-qhint">{{ downloadPct >= 100 ? '今日已用完' : '今日已下 / 限额' }}</span></div>
+              <div class="ap-space-title ap-family-title">每日下载限额</div>
+              <div class="ap-qrow"><span class="ap-qpct">{{ downloadPct }}%</span><span class="ap-qhint">{{ downloadPct >= 100 ? '今日已用完' : `剩余 ${formatBytes(downloadFree)}` }}</span></div>
               <div class="ap-bar"><div class="ap-bar-fill" :class="{ full: downloadPct >= 95 }" :style="{ transform: `scaleX(${Math.max(0, Math.min(100, downloadPct)) / 100})` }"></div></div>
               <div class="ap-nums">
                 <div><span class="ap-num-k">今日已下</span><span class="ap-num-v">{{ formatBytes(downloadUsed) }}</span></div>
@@ -281,6 +289,17 @@ onMounted(() => {
                 <div><span class="ap-num-k">每日上限</span><span class="ap-num-v">{{ formatBytes(downloadTotal) }}</span></div>
               </div>
               <div v-if="downloadQuota?.description" class="ap-qupdated">{{ downloadQuota.description }}</div>
+            </template>
+            <template v-if="hasMonthlyDownloadQuota">
+              <div class="ap-space-title ap-family-title">本月下载限额</div>
+              <div class="ap-qrow"><span class="ap-qpct">{{ monthlyDownloadPct }}%</span><span class="ap-qhint">{{ monthlyDownloadPct >= 100 ? '本月已用完' : `剩余 ${formatBytes(monthlyDownloadFree)}` }}</span></div>
+              <div class="ap-bar"><div class="ap-bar-fill" :class="{ full: monthlyDownloadPct >= 95 }" :style="{ transform: `scaleX(${Math.max(0, Math.min(100, monthlyDownloadPct)) / 100})` }"></div></div>
+              <div class="ap-nums">
+                <div><span class="ap-num-k">本月已下</span><span class="ap-num-v">{{ formatBytes(monthlyDownloadUsed) }}</span></div>
+                <div><span class="ap-num-k">本月剩余</span><span class="ap-num-v">{{ formatBytes(monthlyDownloadFree) }}</span></div>
+                <div><span class="ap-num-k">每月上限</span><span class="ap-num-v">{{ formatBytes(monthlyDownloadTotal) }}</span></div>
+              </div>
+              <div v-if="monthlyDownloadQuota?.description" class="ap-qupdated">{{ monthlyDownloadQuota.description }}</div>
             </template>
             <button class="btn sm ap-refresh" type="button" :disabled="refreshing" @click.stop="manualRefresh">
               <span v-if="refreshing" class="spin"></span>
@@ -308,7 +327,9 @@ onMounted(() => {
 }
 .acc-ava:hover > .ava-circle, .acc-ava:focus-visible > .ava-circle { border-color: color-mix(in srgb, var(--color-primary) 42%, var(--border-light)); box-shadow: 0 4px 12px color-mix(in srgb, var(--color-primary) 14%, transparent); transform: translateY(-1px) scale(1.03); }
 .ava-circle.sm { width: 36px; height: 36px; }
+.ava-circle.is-provider-icon { background: var(--bg-surface); padding: 0; }
 .ava-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ava-provider-img { object-fit: cover; border-radius: 50%; }
 .ava-text { font-size: 12px; font-weight: 600; }
 .acc-pop {
   position: fixed; z-index: 9999; min-width: 260px; padding: 12px;

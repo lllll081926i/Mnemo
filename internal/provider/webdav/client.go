@@ -55,6 +55,32 @@ const (
 // negotiation each time.
 var digestStates sync.Map // map[string]*digestState
 
+// sharedTransports reuses keep-alive connection pools across WebDAV calls
+// instead of creating a fresh http.Transport on every directory operation.
+var sharedTransports sync.Map // map[time.Duration]http.RoundTripper
+
+func sharedHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	// Never cache a test-injected transport hook across tests.
+	if netx.TestTransportHook != nil {
+		return netx.NewClientWithSystemProxy(timeout).HTTP
+	}
+	var transport http.RoundTripper
+	if cached, ok := sharedTransports.Load(timeout); ok {
+		transport = cached.(http.RoundTripper)
+	} else {
+		fresh := netx.NewClientWithSystemProxy(timeout).HTTP.Transport
+		actual, _ := sharedTransports.LoadOrStore(timeout, fresh)
+		transport = actual.(http.RoundTripper)
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+	}
+}
+
 // New builds a client from a connection config.
 func New(conn *model.ConnConfig, timeout time.Duration) (*Client, error) {
 	if conn == nil || conn.Endpoint == "" {
@@ -103,8 +129,9 @@ func New(conn *model.ConnConfig, timeout time.Duration) (*Client, error) {
 		state, _ := digestStates.LoadOrStore(key, &digestState{nonceCounts: make(map[string]uint32)})
 		digest = state.(*digestState)
 	}
-	return &Client{
-		HTTP:     netx.NewClientWithSystemProxy(timeout).HTTP,
+	httpClient := sharedHTTPClient(timeout)
+	client := &Client{
+		HTTP:     httpClient,
 		Endpoint: base.String(),
 		Username: conn.Username,
 		Password: conn.Password,
@@ -113,7 +140,43 @@ func New(conn *model.ConnConfig, timeout time.Duration) (*Client, error) {
 		rootPath: rootPath,
 		authMode: authMode,
 		digest:   digest,
-	}, nil
+	}
+	httpClient.CheckRedirect = client.checkRedirect
+	return client, nil
+}
+
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("webdav: 重定向次数过多")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	prev := via[len(via)-1]
+	if !sameOriginOrUpgrade(c.base, req.URL) {
+		return errors.New("webdav: 服务器重定向到外部地址，已拒绝以保护凭据")
+	}
+	// Go's standard client downgrades 301/302/303 redirects to GET and drops
+	// custom headers. Preserve WebDAV methods like PROPFIND/MKCOL/DELETE on
+	// same-origin trailing-slash redirects so gateways work reliably.
+	if prev.Method != http.MethodGet && prev.Method != http.MethodHead && req.Method == http.MethodGet {
+		req.Method = prev.Method
+		if prev.GetBody != nil {
+			if body, err := prev.GetBody(); err == nil {
+				req.Body = body
+				req.GetBody = prev.GetBody
+			}
+		}
+		for _, h := range []string{"Depth", "Content-Type", "Destination", "Overwrite"} {
+			if v := prev.Header.Get(h); v != "" {
+				req.Header.Set(h, v)
+			}
+		}
+	}
+	if err := c.applyAuth(req); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (c *Client) newReq(ctx context.Context, method, href string, body io.Reader, headers map[string]string) (*http.Request, error) {
@@ -572,9 +635,42 @@ func (c *Client) resolve(href string) (string, error) {
 	return target.String(), nil
 }
 
+func canonicalPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
+}
+
 func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
 	return strings.EqualFold(a.Scheme, b.Scheme) &&
-		strings.EqualFold(a.Hostname(), b.Hostname()) && a.Port() == b.Port()
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		canonicalPort(a) == canonicalPort(b)
+}
+
+func sameOriginOrUpgrade(base, target *url.URL) bool {
+	if sameOrigin(base, target) {
+		return true
+	}
+	if base == nil || target == nil {
+		return false
+	}
+	// Allow http -> https upgrade on the same host when default ports are used.
+	return strings.EqualFold(base.Scheme, "http") && strings.EqualFold(target.Scheme, "https") &&
+		strings.EqualFold(base.Hostname(), target.Hostname()) &&
+		canonicalPort(base) == "80" && canonicalPort(target) == "443"
 }
 
 func normalizeDAVPath(raw string) (string, error) {
@@ -727,8 +823,9 @@ type Entry struct {
 
 // davEntry is one PROPFIND resource parsed namespace-agnostically.
 type davEntry struct {
-	Href  string
-	Props map[string]string
+	Href         string
+	Props        map[string]string
+	IsCollection bool
 }
 
 func (e davEntry) davValue(names ...string) string {
@@ -741,6 +838,13 @@ func (e davEntry) davValue(names ...string) string {
 }
 
 func (e davEntry) davBool(names ...string) bool {
+	if e.IsCollection {
+		for _, want := range names {
+			if want == "resourcetype" || want == "collection" {
+				return true
+			}
+		}
+	}
 	v := strings.TrimSpace(e.davValue(names...))
 	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "collection")
 }
@@ -752,12 +856,14 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var out []davEntry
 	var cur *davEntry
+	var sawMultistatus bool
 	var inHref, inPropstat, inProp, inStatus bool
 	var hrefText, propText, statusText strings.Builder
 	var propName string
 	var propDepth int
 	var propstatProps map[string]string
 	var propstatStatus string
+	var propstatCollection bool
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -769,6 +875,8 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "multistatus":
+				sawMultistatus = true
 			case "response":
 				cur = &davEntry{Props: map[string]string{}}
 			case "propstat":
@@ -776,6 +884,7 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 					inPropstat = true
 					propstatProps = map[string]string{}
 					propstatStatus = ""
+					propstatCollection = false
 				}
 			case "status":
 				if inPropstat && !inProp {
@@ -797,7 +906,8 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 						propText.Reset()
 					} else {
 						propDepth++
-						if t.Name.Local == "collection" {
+						if strings.EqualFold(t.Name.Local, "collection") && strings.EqualFold(propName, "resourcetype") {
+							propstatCollection = true
 							propText.WriteString("collection")
 						}
 					}
@@ -837,6 +947,9 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 						propstatProps[propName] = val
 					} else if cur != nil {
 						cur.Props[propName] = val
+						if propstatCollection {
+							cur.IsCollection = true
+						}
 					}
 					propName = ""
 					propDepth = 0
@@ -853,10 +966,14 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 					for k, v := range propstatProps {
 						cur.Props[k] = v
 					}
+					if propstatCollection {
+						cur.IsCollection = true
+					}
 				}
 				inPropstat = false
 				propstatProps = nil
 				propstatStatus = ""
+				propstatCollection = false
 				continue
 			}
 			if t.Name.Local == "response" && cur != nil {
@@ -864,6 +981,9 @@ func parsePropfind(data []byte) ([]davEntry, error) {
 				cur = nil
 			}
 		}
+	}
+	if !sawMultistatus && len(out) == 0 {
+		return nil, errors.New("服务器返回了非 WebDAV 响应（可能是网页登录页或地址路径错误），请检查 WebDAV 地址")
 	}
 	return out, nil
 }
@@ -909,24 +1029,39 @@ func (c *Client) responseError(method string, resp *http.Response) error {
 
 func compactDiagnostic(raw string) string { return strings.Join(strings.Fields(raw), " ") }
 
+// ensureTrailingSlash normalizes collection paths so strict WebDAV servers
+// (Nginx dav_ext, Apache mod_dav, Nutstore, InfiniCLOUD) do not bounce with 301.
+func ensureTrailingSlash(href string) string {
+	href = strings.TrimSpace(href)
+	if href == "" || href == "/" || href == "root" {
+		return "/"
+	}
+	if strings.HasSuffix(href, "/") {
+		return href
+	}
+	return href + "/"
+}
+
+func looksLikeHTML(contentType string, body []byte) bool {
+	ct := strings.ToLower(contentType)
+	if strings.Contains(ct, "text/html") {
+		return true
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(string(body[:min(len(body), 512)])))
+	return strings.HasPrefix(trimmed, "<!doctype html") || strings.HasPrefix(trimmed, "<html")
+}
+
 // List PROPFINDs a directory (depth 1) and returns its entries.
 func (c *Client) List(ctx context.Context, href string) ([]Entry, error) {
-	req, err := c.newReq(ctx, "PROPFIND", href, strings.NewReader(propfindAllBody), map[string]string{
-		"Depth":        "1",
-		"Content-Type": "application/xml",
-	})
+	dirHref := ensureTrailingSlash(href)
+	body, err := c.propfindRaw(ctx, dirHref, "1", propfindListBody)
 	if err != nil {
-		return nil, err
+		// Some legacy WebDAV servers reject explicit prop lists and only accept allprop.
+		var statusErr *davStatusError
+		if errors.As(err, &statusErr) && (statusErr.Status == http.StatusBadRequest || statusErr.Status == http.StatusNotImplemented || statusErr.Status == http.StatusUnprocessableEntity) {
+			body, err = c.propfindRaw(ctx, dirHref, "1", propfindAllBody)
+		}
 	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, c.responseError("PROPFIND", resp)
-	}
-	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -934,7 +1069,7 @@ func (c *Client) List(ctx context.Context, href string) ([]Entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webdav: PROPFIND decode: %w", err)
 	}
-	base, err := c.logicalPath(href)
+	base, err := c.logicalPath(dirHref)
 	if err != nil {
 		return nil, err
 	}
@@ -956,16 +1091,62 @@ func (c *Client) List(ctx context.Context, href string) ([]Entry, error) {
 		size, _ := strconv.ParseInt(strings.TrimSpace(r.davValue("getcontentlength")), 10, 64)
 		var mod time.Time
 		if s := strings.TrimSpace(r.davValue("getlastmodified")); s != "" {
-			mod, _ = time.Parse(http.TimeFormat, s)
+			mod, _ = parseDAVTime(s)
 		}
 		out = append(out, Entry{Name: name, Path: p, IsDir: isDir, Size: size, Modified: mod})
 	}
 	return out, nil
 }
 
+type davStatusError struct {
+	Status int
+	Err    error
+}
+
+func (e *davStatusError) Error() string { return e.Err.Error() }
+func (e *davStatusError) Unwrap() error { return e.Err }
+
+func parseDAVTime(raw string) (time.Time, error) {
+	for _, layout := range []string{http.TimeFormat, time.RFC1123Z, time.RFC1123, time.RFC3339, time.RFC850} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported time format: %s", raw)
+}
+
+func (c *Client) propfindRaw(ctx context.Context, href, depth, payload string) ([]byte, error) {
+	req, err := c.newReq(ctx, "PROPFIND", href, strings.NewReader(payload), map[string]string{
+		"Depth":        depth,
+		"Content-Type": "application/xml; charset=utf-8",
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, &davStatusError{Status: resp.StatusCode, Err: errors.New("webdav: not found")}
+	}
+	if resp.StatusCode >= 400 {
+		return nil, &davStatusError{Status: resp.StatusCode, Err: c.responseError("PROPFIND", resp)}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if looksLikeHTML(resp.Header.Get("Content-Type"), body) {
+		return nil, errors.New("webdav: 服务器返回了网页而非 WebDAV 数据，请检查地址路径或登录状态")
+	}
+	return body, nil
+}
+
 // Stat PROPFINDs a single resource (depth 0).
 func (c *Client) Stat(ctx context.Context, href string) (*Entry, error) {
-	return c.stat(ctx, href, propfindAllBody)
+	return c.stat(ctx, href, propfindListBody)
 }
 
 // CheckCollection requests only the property needed for connection validation.
@@ -982,25 +1163,13 @@ func (c *Client) CheckCollection(ctx context.Context) error {
 }
 
 func (c *Client) stat(ctx context.Context, href, properties string) (*Entry, error) {
-	req, err := c.newReq(ctx, "PROPFIND", href, strings.NewReader(properties), map[string]string{
-		"Depth":        "0",
-		"Content-Type": "application/xml",
-	})
+	body, err := c.propfindRaw(ctx, href, "0", properties)
 	if err != nil {
-		return nil, err
+		var statusErr *davStatusError
+		if errors.As(err, &statusErr) && properties != propfindAllBody && (statusErr.Status == http.StatusBadRequest || statusErr.Status == http.StatusNotImplemented || statusErr.Status == http.StatusUnprocessableEntity) {
+			body, err = c.propfindRaw(ctx, href, "0", propfindAllBody)
+		}
 	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 404 {
-		return nil, errors.New("webdav: not found")
-	}
-	if resp.StatusCode >= 400 {
-		return nil, c.responseError("PROPFIND", resp)
-	}
-	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,7 +1189,7 @@ func (c *Client) stat(ctx context.Context, href, properties string) (*Entry, err
 	size, _ := strconv.ParseInt(strings.TrimSpace(r.davValue("getcontentlength")), 10, 64)
 	var mod time.Time
 	if s := strings.TrimSpace(r.davValue("getlastmodified")); s != "" {
-		mod, _ = time.Parse(http.TimeFormat, s)
+		mod, _ = parseDAVTime(s)
 	}
 	return &Entry{Name: path.Base(strings.TrimRight(p, "/")), Path: p, IsDir: isDir, Size: size, Modified: mod, ETag: strings.TrimSpace(r.davValue("getetag"))}, nil
 }
@@ -1029,9 +1198,9 @@ func (c *Client) stat(ctx context.Context, href, properties string) (*Entry, err
 // server that does not expose these properties is treated as unsupported,
 // rather than as a connection failure.
 func (c *Client) Quota(ctx context.Context, href string) (used, total int64, err error) {
-	req, err := c.newReq(ctx, "PROPFIND", href, strings.NewReader(propfindQuotaBody), map[string]string{
+	req, err := c.newReq(ctx, "PROPFIND", ensureTrailingSlash(href), strings.NewReader(propfindQuotaBody), map[string]string{
 		"Depth":        "0",
-		"Content-Type": "application/xml",
+		"Content-Type": "application/xml; charset=utf-8",
 	})
 	if err != nil {
 		return 0, 0, err
@@ -1049,9 +1218,12 @@ func (c *Client) Quota(ctx context.Context, href string) (used, total int64, err
 		}
 		return 0, 0, c.responseError("PROPFIND quota", resp)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return 0, 0, err
+	}
+	if looksLikeHTML(resp.Header.Get("Content-Type"), body) {
+		return 0, 0, nil
 	}
 	entries, err := parsePropfind(body)
 	if err != nil {
@@ -1184,6 +1356,9 @@ func (c *Client) Put(ctx context.Context, href string, body io.Reader, size int6
 
 // DownloadURL returns the direct URL for a resource.
 func (c *Client) DownloadURL(href string) (string, error) { return c.resolve(href) }
+
+const propfindListBody = `<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:getcontentlength/><D:getlastmodified/><D:getetag/><D:resourcetype/></D:prop></D:propfind>`
 
 const propfindAllBody = `<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`

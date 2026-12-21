@@ -75,10 +75,13 @@ type TokenInfo struct {
 	FamilyTotalSize      int64 `json:"family_total_size,omitempty"`
 	FamilyQuotaSeparated bool  `json:"family_quota_separated,omitempty"`
 
-	// Daily download traffic quota (e.g. PikPak free tier 20 GB/day).
-	DailyDownloadDate  string `json:"daily_download_date,omitempty"`
-	DailyDownloadUsed  int64  `json:"daily_download_used,omitempty"`
-	DailyDownloadLimit int64  `json:"daily_download_limit,omitempty"`
+	// Daily & monthly download traffic quota (e.g. PikPak free tier 20 GiB/day, all accounts 4 TiB/month).
+	DailyDownloadDate    string `json:"daily_download_date,omitempty"`
+	DailyDownloadUsed    int64  `json:"daily_download_used,omitempty"`
+	DailyDownloadLimit   int64  `json:"daily_download_limit,omitempty"`
+	MonthlyDownloadMonth string `json:"monthly_download_month,omitempty"`
+	MonthlyDownloadUsed  int64  `json:"monthly_download_used,omitempty"`
+	MonthlyDownloadLimit int64  `json:"monthly_download_limit,omitempty"`
 
 	VIPName   string `json:"vipname,omitempty"`
 	VIPIcon   string `json:"vipIcon,omitempty"`
@@ -126,9 +129,10 @@ type Account struct {
 	CustomName          string                     `json:"custom_name,omitempty"`
 	CustomIcon          string                     `json:"custom_icon,omitempty"`
 	// Usage is a cached quota snapshot for display.
-	Usage         *Quota `json:"usage,omitempty"`
-	FamilyUsage   *Quota `json:"family_usage,omitempty"`
-	DownloadQuota *Quota `json:"download_quota,omitempty"`
+	Usage                *Quota `json:"usage,omitempty"`
+	FamilyUsage          *Quota `json:"family_usage,omitempty"`
+	DownloadQuota        *Quota `json:"download_quota,omitempty"`
+	MonthlyDownloadQuota *Quota `json:"monthly_download_quota,omitempty"`
 }
 
 // Provider returns the provider key for this account, resolved from the token

@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" fill="none">
-  <rect width="80" height="80" rx="18" fill="#FFFFFF"/>
+  <rect width="80" height="80" fill="#FFFFFF"/>
+  <g data-circle-safe="1" transform="translate(40 40) scale(0.84) translate(-40 -40)">
   <g transform="matrix(1.42 0 0 1.42 -16.8 -16.8)">
     <style type="text/css">.cls-0 {fill:url(#SVGID_1_);}
 .cls-1 {fill:#2E78BC;}
@@ -31,6 +32,7 @@
       <stop stop-color="#DFEFFA" offset="1"/>
     </linearGradient>
     <path d="m63.8 47.7c-3.8-9.3-8.8-22.3-20.8-22.7-10.6-0.9-21.8 7-21.1 20.5-10.2 2.2-18.9 9.5-18.9 21.5 0 12.7 8.9 24.2 22.6 24.2l79.4-0.2c-5.8-0.6-31-9.7-41.2-43.3z" enable-background="new" fill="url(#SVGID_4_)" opacity=".6"/>
+  </g>
   </g>
   </g>
 </svg>

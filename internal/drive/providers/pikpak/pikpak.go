@@ -621,6 +621,9 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 		} else if token.DailyDownloadLimit == 0 {
 			token.DailyDownloadLimit = PikPakFreeDailyDownloadLimit
 		}
+		if token.MonthlyDownloadLimit == 0 {
+			token.MonthlyDownloadLimit = PikPakMonthlyDownloadLimit
+		}
 	}
 	return token, nil
 }

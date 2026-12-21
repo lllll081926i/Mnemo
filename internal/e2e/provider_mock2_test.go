@@ -619,7 +619,7 @@ func TestGuangyaDownloadUsesLegacyEndpointAndSignedURL(t *testing.T) {
 	if download.URL != "https://cdn.example.test/guangya-file-1.mp4" || download.DownloadMode != "proxy" {
 		t.Fatalf("guangya download = %#v", download)
 	}
-	if len(paths) != 1 || paths[0] != "/nd.bizuserres.s/v1/get_res_download_url" {
+	if len(paths) != 2 || paths[0] != "/userres/v1/get_res_download_url" || paths[1] != "/nd.bizuserres.s/v1/get_res_download_url" {
 		t.Fatalf("guangya download paths = %v", paths)
 	}
 }

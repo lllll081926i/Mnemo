@@ -595,7 +595,6 @@ function onMenu(action) {
             <span class="rail-sub" v-else-if="acc.usage?.type === 'unlimited'">总空间不限量</span>
             <span class="rail-sub" v-else>{{ labelOfAcc(acc) }}</span>
             <span v-if="hasQuota(acc)" class="rail-quota"><i :style="{ width: quotaPct(acc) + '%' }"></i></span>
-            <span v-if="acc.download_quota && acc.download_quota.size > 0" class="rail-sub" :style="acc.download_quota.used >= acc.download_quota.size ? 'color:var(--color-error)' : ''">今日下载 {{ acc.download_quota.usedStr }} / {{ acc.download_quota.sizeStr }}</span>
           </span>
         </span>
       </button>

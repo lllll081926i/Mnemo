@@ -5,7 +5,9 @@ import {
   move, copy, createShare, uploadFiles, validateUploadFiles, migrateFiles, PreviewMigration, download, downloadFolder,
   AddFavorite, RemoveFavorite, ListFavorites, ListMigrateJobs, OfflineDownload, PickDirectory, PickFiles,
   formatBytes, formatTime, formatTimeParts, iconOf, extOf, openKindOf, copyText,
-  capsOf, providerMetaOf, providerOf, accountName, providerIconUrl, GetDirectoryCache, SaveDirectoryCache, DeleteDirectoryCache, OpenBrowser, openTrashWebsite as openTrashWebsiteApi, openPreviewWindow, onEvent,
+  capsOf, providerMetaOf, providerOf, accountName, providerIconUrl, GetDirectoryCache, SaveDirectoryCache, DeleteDirectoryCache, OpenBrowser,
+  openTrashWebsite as openTrashWebsiteApi, listDeletionHistory, restoreDeletionHistory, previewEnterpriseTrash, clearDeletionHistory,
+  openPreviewWindow, onEvent,
 } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import DropdownBtn from '../components/DropdownBtn.vue'
@@ -26,6 +28,82 @@ const showDeletionHistory = ref(false)
 async function openTrashWebsite() {
   try { await openTrashWebsiteApi(uid.value, did.value) }
   catch (failure) { emit('toast', String(failure), 'error') }
+}
+
+// ---------- 集成回收站（本地删除记录 + OneDrive 企业一级回收站） ----------
+const integratedTrashRecords = ref([])
+const integratedTrashBusy = ref(false)
+const integratedTrashError = ref('')
+const enterpriseTrashSnapshot = ref(null)
+const hasIntegratedTrash = computed(() => !caps.value.trashView && !!(caps.value.localDeletionHistory || caps.value.trashWebUrl))
+const hasAnyTrashEntry = computed(() => !!(caps.value.trashView || caps.value.localDeletionHistory || caps.value.trashWebUrl))
+const isEnterpriseOneDrive = computed(() => ['business', 'documentLibrary'].includes(props.account?.token?.provider_drive_type))
+const deletionStatusText = (status) => ({ delete_pending: '删除中', delete_unknown: '删除状态未知', deleted: '已删除', restore_pending: '恢复中', restore_unknown: '恢复状态未知', restored: '已恢复' }[status] || '状态未知')
+
+async function loadIntegratedTrash() {
+  if (!uid.value || !did.value) return
+  const snapUid = uid.value, snapDid = did.value
+  integratedTrashBusy.value = true
+  integratedTrashError.value = ''
+  try {
+    if (caps.value.localDeletionHistory) {
+      const list = await listDeletionHistory(snapUid, snapDid)
+      if (snapUid === uid.value && snapDid === did.value) {
+        integratedTrashRecords.value = Array.isArray(list) ? list : []
+      }
+    } else {
+      integratedTrashRecords.value = []
+    }
+  } catch {
+    if (snapUid === uid.value && snapDid === did.value) {
+      integratedTrashError.value = '读取本地删除记录失败，请刷新重试'
+    }
+  } finally {
+    if (snapUid === uid.value && snapDid === did.value) integratedTrashBusy.value = false
+  }
+}
+
+async function restoreIntegratedTrashRecord(record) {
+  if (!record || integratedTrashBusy.value) return
+  integratedTrashBusy.value = true
+  integratedTrashError.value = ''
+  try {
+    await restoreDeletionHistory(uid.value, did.value, record.fileId)
+    emit('toast', `已恢复「${record.name}」`, 'success')
+    await invalidateDirCache(uid.value, did.value, 'list', dirId.value)
+  } catch (failure) {
+    integratedTrashError.value = String(failure)
+  } finally {
+    await loadIntegratedTrash()
+  }
+}
+
+async function loadEnterpriseTrashPreview() {
+  if (!uid.value || !did.value || integratedTrashBusy.value) return
+  integratedTrashBusy.value = true
+  integratedTrashError.value = ''
+  try {
+    enterpriseTrashSnapshot.value = await previewEnterpriseTrash(uid.value, did.value)
+  } catch (failure) {
+    integratedTrashError.value = `读取企业一级回收站失败：${String(failure)}`
+  } finally {
+    integratedTrashBusy.value = false
+  }
+}
+
+function confirmClearIntegratedTrash() {
+  askConfirm('仅清除本机删除记录，不影响云端回收站中的文件。确定清除？', async () => {
+    integratedTrashBusy.value = true
+    try {
+      await clearDeletionHistory(uid.value, did.value)
+      integratedTrashRecords.value = []
+      emit('toast', '已清除本机删除记录', 'success')
+    } catch (failure) {
+      integratedTrashError.value = String(failure)
+    } finally {
+      integratedTrashBusy.value = false
+    }
+  }, { danger: true, title: '清除本机删除记录', okText: '清除记录' })
 }
 import { getPrefs, setPref } from '../appearance'
 import { createNavigationHistory } from '../navigation'
@@ -114,6 +192,54 @@ function setViewMode(nextMode) {
   setPref('viewMode', nextMode)
 }
 const sideWidth = ref(initialPrefs.sideWidth || 220) // 侧边栏宽度
+const DEFAULT_COL_WIDTHS = { size: 108, time: 162 }
+const savedColWidths = initialPrefs.listColumnWidths || {}
+const colWidths = ref({
+  size: Math.max(72, Math.min(220, Number(savedColWidths.size) || DEFAULT_COL_WIDTHS.size)),
+  time: Math.max(124, Math.min(280, Number(savedColWidths.time) || DEFAULT_COL_WIDTHS.time)),
+})
+const listColStyle = computed(() => ({
+  '--col-size-width': `${colWidths.value.size}px`,
+  '--col-time-width': `${colWidths.value.time}px`,
+}))
+const resizingCol = ref('')
+let colResizeState = null
+function colDown(col, e) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  resizingCol.value = col
+  colResizeState = { col, startX: e.clientX, startSize: colWidths.value.size, startTime: colWidths.value.time }
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('mousemove', colMove)
+  window.addEventListener('mouseup', colUp)
+}
+function colMove(e) {
+  if (!colResizeState) return
+  const dx = e.clientX - colResizeState.startX
+  if (colResizeState.col === 'name-size') {
+    // 向左拖增大大小列，向右拖缩小大小列
+    colWidths.value = { ...colWidths.value, size: Math.max(72, Math.min(220, Math.round(colResizeState.startSize - dx))) }
+  } else if (colResizeState.col === 'size-time') {
+    colWidths.value = { ...colWidths.value, time: Math.max(124, Math.min(280, Math.round(colResizeState.startTime - dx))) }
+  }
+}
+function colUp() {
+  if (!colResizeState) return
+  colResizeState = null
+  resizingCol.value = ''
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('mousemove', colMove)
+  window.removeEventListener('mouseup', colUp)
+  setPref('listColumnWidths', { ...colWidths.value })
+}
+function resetColWidth(col) {
+  if (col === 'name-size') colWidths.value = { ...colWidths.value, size: DEFAULT_COL_WIDTHS.size }
+  else if (col === 'size-time') colWidths.value = { ...colWidths.value, time: DEFAULT_COL_WIDTHS.time }
+  setPref('listColumnWidths', { ...colWidths.value })
+}
 const isSideResizing = ref(false)
 let sideResizing = null
 let sideResizeFrame = 0
@@ -408,7 +534,40 @@ function persistDir(key, list, epoch = cacheEpoch) {
   })
 }
 function isPersistableMode(modeV) { return modeV === 'list' }
-function invalidateDirCache(uidV, didV, modeV, idV) {
+// 写操作短时墓碑：覆盖云盘最终一致性窗口（删完立刻拉列表偶现刚删文件），避免用户必须手动刷新。
+const recentDeleted = new Map() // key -> expiresAt
+let postMutateRecheckTimer = null
+function tombstoneKey(user, drive, fileId) { return `${user}\0${drive}\0${fileId}` }
+function recordDeletedTombstones(user, drive, ids) {
+  const expires = Date.now() + 4000
+  for (const id of ids) recentDeleted.set(tombstoneKey(user, drive, id), expires)
+}
+function filterTombstones(user, drive, list) {
+  if (!recentDeleted.size || !Array.isArray(list)) return { filtered: list, hadStale: false }
+  const now = Date.now()
+  for (const [k, exp] of recentDeleted) if (exp <= now) recentDeleted.delete(k)
+  if (!recentDeleted.size) return { filtered: list, hadStale: false }
+  let hadStale = false
+  const filtered = list.filter(item => {
+    const stale = recentDeleted.has(tombstoneKey(user, drive, item?.file_id))
+    if (stale) hadStale = true
+    return !stale
+  })
+  return { filtered, hadStale }
+}
+function applyOptimisticRemove(ids) {
+  if (!ids?.length) return
+  const drop = new Set(ids)
+  const nextFiles = files.value.filter(file => !drop.has(file.file_id))
+  if (nextFiles.length !== files.value.length) files.value = nextFiles
+  const nextSelected = selected.value.filter(file => !drop.has(file.file_id))
+  if (nextSelected.length !== selected.value.length) selected.value = nextSelected
+  if (mode.value === 'list' && tree.value[dirId.value]) {
+    tree.value[dirId.value] = tree.value[dirId.value].filter(node => !drop.has(node.file_id))
+  }
+}
+
+async function invalidateDirCache(uidV, didV, modeV, idV, extraModes = []) {
   if (uidV === uid.value && didV === did.value && modeV === 'list') {
     const snapshots = { ...columnSnapshots.value }
     delete snapshots[idV]
@@ -418,11 +577,19 @@ function invalidateDirCache(uidV, didV, modeV, idV) {
     cacheEpoch++
     cancelDirectoryPrefetch()
   }
-  // 变更后清掉该目录缓存，避免后台刷新前闪现旧数据
-  const prefix = dirCacheKey(uidV, didV, modeV, idV, '')
-  for (const k of dirCache.keys()) if (k.startsWith(prefix)) dirCache.delete(k)
-  const key = dirCacheKey(uidV, didV, modeV, idV, '')
-  queueCacheWrite(key, () => DeleteDirectoryCache(key)).catch(() => {})
+  // 变更后同步清掉内存与持久化目录缓存，避免后台刷新前读回旧数据
+  const modesToClear = [modeV, ...extraModes]
+  const deleteJobs = []
+  for (const m of modesToClear) {
+    const targetId = m === 'list' ? idV : ''
+    const prefix = dirCacheKey(uidV, didV, m, targetId, '')
+    for (const k of [...dirCache.keys()]) {
+      if (k.startsWith(prefix)) deleteDirCacheEntry(k)
+    }
+    const key = dirCacheKey(uidV, didV, m, targetId, '')
+    deleteJobs.push(queueCacheWrite(key, () => DeleteDirectoryCache(key)).catch(() => {}))
+  }
+  await Promise.all(deleteJobs)
 }
 let loadSeq = 0
 let cacheEpoch = 0
@@ -561,6 +728,8 @@ async function load(id, options = {}) {
     if (seq !== loadSeq || epoch !== cacheEpoch || snapMode !== mode.value || snapUid !== uid.value || snapDid !== did.value) return
     recordAccountHealth(snapUid)
     if (snapMode !== 'list' && !validDirectory(list)) throw new Error('目录数据异常，请刷新重试')
+    const { filtered: cleanList, hadStale } = filterTombstones(snapUid, snapDid, list)
+    list = cleanList
     if (displayedContentKey === ckey) list = reuseDirectorySnapshot(files.value, list)
     files.value = list
     displayedContentKey = ckey
@@ -569,6 +738,14 @@ async function load(id, options = {}) {
     if (snapMode === 'list') {
       updateTreeSnapshot(id, list, snapUid, snapDid)
       scheduleDirectoryPrefetch(list)
+    }
+    if (hadStale && !options.isRecheck) {
+      clearTimeout(postMutateRecheckTimer)
+      postMutateRecheckTimer = setTimeout(() => {
+        if (!viewDisposed && snapUid === uid.value && snapDid === did.value && snapMode === mode.value && id === dirId.value) {
+          void load(id, { silent: true, isRecheck: true })
+        }
+      }, 1200)
     }
   } catch (e) {
     networkDone = true
@@ -726,6 +903,55 @@ const displayFiles = computed(() => {
   })
   return arr
 })
+
+const statusSummary = computed(() => {
+  const list = listShown.value
+  let folders = 0, fileCount = 0, totalSize = 0
+  for (const item of list) {
+    if (item.isDir) folders++
+    else { fileCount++; totalSize += Number(item.size) || 0 }
+  }
+  const range = selectionRange.value
+  let selSize = 0
+  if (range) {
+    for (let i = range.first; i <= range.last; i++) {
+      const item = range.files[i]
+      if (item && !item.isDir) selSize += Number(item.size) || 0
+    }
+  } else {
+    for (const item of explicitSelection.value) {
+      if (!item.isDir) selSize += Number(item.size) || 0
+    }
+  }
+  return {
+    total: list.length,
+    rawTotal: mode.value === 'favorite' ? favoriteFiles.value.length : files.value.length,
+    folders,
+    fileCount,
+    totalSize,
+    totalSizeText: totalSize > 0 ? formatBytes(totalSize) : '',
+    selCount: selectedCount.value,
+    selSize,
+    selSizeText: selSize > 0 ? formatBytes(selSize) : '',
+  }
+})
+
+const allSelectedFav = computed(() => {
+  if (!selectedCount.value) return false
+  const range = selectionRange.value
+  if (range) {
+    for (let i = range.first; i <= range.last; i++) {
+      if (!isFav(range.files[i])) return false
+    }
+    return true
+  }
+  return explicitSelection.value.every(isFav)
+})
+
+function copyCurrentPath() {
+  const pathText = crumbs.value.map(c => c.name).join(' / ')
+  copyText(pathText).then(() => emit('toast', '当前路径已复制', 'success')).catch(() => {})
+}
 
 // 名称高亮：搜索关键词命中部分拆段（模板用 <mark> 渲染，无关键词时零开销）
 const hlKeyword = computed(() => (mode.value === 'search' ? submittedSearchQuery.value : ''))
@@ -927,6 +1153,7 @@ function refresh() {
   if (mode.value === 'list') return load(dirId.value).then(loadColumnAncestors)
   if (mode.value === 'favorite') return loadFavorites()
   if (mode.value === 'search') return submittedSearchQuery.value ? load(dirId.value) : undefined
+  if (mode.value === 'trash' && hasIntegratedTrash.value) return loadIntegratedTrash()
   return load(null)
 }
 
@@ -941,7 +1168,17 @@ function showTrash() {
   mode.value = 'trash'
   selected.value = []
   treeSelected.value = 'trash'
-  load()
+  enterpriseTrashSnapshot.value = null
+  if (hasIntegratedTrash.value) {
+    loadSeq++
+    cancelDirectoryPrefetch()
+    loading.value = false
+    error.value = ''
+    staleError.value = ''
+    void loadIntegratedTrash()
+  } else {
+    load()
+  }
 }
 
 function showFavorites() {
@@ -1365,13 +1602,12 @@ function onSelectionPick(action) {
 
 const selectedMoreItems = computed(() => [
   caps.value.download && selected.value.some(file => file.isDir) && { icon: 'download', label: '下载（跳过同名文件夹）', action: 'download-skip' },
-  { icon: 'star', label: selected.value.every(isFav) ? '移出收藏' : '加入收藏', action: 'favorite' },
   mode.value === 'list' && { icon: 'copy', label: '复制到剪贴板', action: 'clipboard-copy' },
   mode.value === 'list' && { icon: 'move', label: '剪切到剪贴板', action: 'clipboard-cut' },
   mode.value === 'list' && fileClipboard.value && { icon: 'copy', label: '粘贴到当前目录', action: 'clipboard-paste' },
   mode.value === 'list' && fileClipboard.value && { icon: 'close', label: '清空文件剪贴板', action: 'clipboard-clear' },
-  caps.value.move && { icon: 'move', label: '移动', action: 'move' },
-  caps.value.copy && { icon: 'copy', label: '复制', action: 'copy' },
+  selected.value.length === 1 && { icon: 'copy', label: '复制文件名', action: 'copyname' },
+  selected.value.length === 1 && { icon: 'info', label: '属性', action: 'detail' },
 ].filter(Boolean))
 const getSelectedMoreItems = () => selectedMoreItems.value
 function onSelectedMorePick(action) {
@@ -1383,6 +1619,28 @@ function onSelectedMorePick(action) {
   else if (action === 'clipboard-clear') clearFileClipboard()
   else if (action === 'move') { modalFile.value = [...selected.value]; modal.value = 'movedir' }
   else if (action === 'copy') { modalFile.value = [...selected.value]; modal.value = 'copydir' }
+  else if (action === 'copyname' && selected.value[0]) copyText(selected.value[0].name).then(() => emit('toast', '已复制文件名', 'success'))
+  else if (action === 'detail' && selected.value[0]) { modalFile.value = selected.value[0]; modal.value = 'detail' }
+}
+function openRenameSelected() {
+  if (!caps.value.rename || !selected.value.length) return
+  if (selected.value.length === 1) {
+    modalFile.value = selected.value[0]
+    inputText.value = selected.value[0].name
+    modal.value = 'rename'
+  } else {
+    modalFile.value = [...selected.value]
+    modal.value = 'renamemulti'
+  }
+}
+function openMigrateSelected() {
+  if (!canMigrate.value || !selected.value.length) return
+  modalFile.value = [...selected.value]
+  migrateTarget.value = ''
+  migrateDir.value = 'root'
+  migrateDirName.value = '根目录'
+  migrateDirPick.value = false
+  modal.value = 'migrate'
 }
 
 // ---------- 打开 ----------
@@ -1426,14 +1684,22 @@ async function openFile(file) {
 function selIds() { return selected.value.map((f) => f.file_id) }
 
 let running = false
-async function run(fn, okMsg) {
+async function run(fn, okMsg, opts = {}) {
   if (running) { emit('toast', '上一操作仍在进行，请稍候', 'info'); return false }
   running = true
   const snapUid = uid.value, snapDid = did.value, snapMode = mode.value, snapDir = dirId.value
   try {
     await fn()
     if (okMsg) emit('toast', okMsg, 'success')
-    invalidateDirCache(snapUid, snapDid, snapMode, snapDir)
+    const removedIds = Array.isArray(opts.removeIds) ? opts.removeIds : []
+    if (removedIds.length) {
+      recordDeletedTombstones(snapUid, snapDid, removedIds)
+      if (snapUid === uid.value && snapDid === did.value && snapMode === mode.value && snapDir === dirId.value) {
+        applyOptimisticRemove(removedIds)
+      }
+    }
+    const extraModes = Array.isArray(opts.extraModes) ? opts.extraModes : []
+    await invalidateDirCache(snapUid, snapDid, snapMode, snapDir, extraModes)
     if (snapUid === uid.value && snapDid === did.value) {
       const sameView = snapMode === mode.value && snapDir === dirId.value
       if (sameView) refresh()
@@ -1588,11 +1854,11 @@ function onMenuSelect(action) {
     case 'migrate':
       if (!canMigrate.value) { emit('toast', '暂无支持接收迁移的目标网盘账号', 'error'); return }
       modalFile.value = list; migrateTarget.value = ''; migrateDir.value = 'root'; migrateDirName.value = '根目录'; migrateDirPick.value = false; modal.value = 'migrate'; break
-    case 'trash': run(() => trash(uid.value, did.value, ids), '已移入回收站'); break
+    case 'trash': run(() => trash(uid.value, did.value, ids), '已移入回收站', { removeIds: ids, extraModes: ['trash'] }); break
     case 'delete':
-      askConfirm(`确定彻底删除选中的 ${list.length} 项？此操作不可撤销。`, () => run(() => remove(uid.value, did.value, ids), '已彻底删除'), { danger: true, title: '彻底删除' })
+      askConfirm(`确定彻底删除选中的 ${list.length} 项？此操作不可撤销。`, () => run(() => remove(uid.value, did.value, ids), '已彻底删除', { removeIds: ids, extraModes: ['trash', 'list'] }), { danger: true, title: '彻底删除' })
       break
-    case 'restore': run(() => restore(uid.value, did.value, ids), '已还原'); break
+    case 'restore': run(() => restore(uid.value, did.value, ids), '已还原', { removeIds: ids, extraModes: ['list'] }); break
     case 'copyname': copyText(file.name).then(() => emit('toast', '已复制文件名', 'success')); break
     case 'detail': modalFile.value = file; modal.value = 'detail'; break
   }
@@ -1656,6 +1922,7 @@ async function doShare() {
       } else {
         emit('toast', '分享已创建，未获取到链接', 'warn')
       }
+      setPref('lastSharePrefs', { expiration: shareForm.value.expiration || '', password: shareForm.value.password || '' })
     }, null)) {
       modal.value = null
     }
@@ -1809,8 +2076,13 @@ async function onDirPicked(target) {
   modal.value = null
   if (!list) return
   const ids = list.map((f) => f.file_id)
-  if (which === 'movedir') await run(() => move(uid.value, did.value, ids, target.id), '已移动')
-  else if (which === 'copydir') await run(() => copy(uid.value, did.value, ids, target.id), '已复制')
+  if (which === 'movedir') {
+    await run(() => move(uid.value, did.value, ids, target.id), '已移动', { removeIds: target.id !== dirId.value ? ids : [] })
+    await invalidateDirCache(uid.value, did.value, 'list', target.id)
+  } else if (which === 'copydir') {
+    await run(() => copy(uid.value, did.value, ids, target.id), '已复制')
+    await invalidateDirCache(uid.value, did.value, 'list', target.id)
+  }
 }
 
 const migrateTargetAcc = computed(() => props.accounts.find((a) => a.user_id === migrateTarget.value) || null)
@@ -1850,7 +2122,14 @@ function openShareDialog(list) {
     emit('toast', '此网盘不支持批量分享，请单选文件', 'warn')
     return
   }
-  shareForm.value = { name: list.length === 1 ? list[0].name : `${list.length} 个文件`, expiration: defaultShareExpiration(), password: '' }
+  const lastShare = getPrefs().lastSharePrefs || {}
+  const supportedExpirations = new Set(shareExpirationOptions.value.map(o => o.value))
+  const rememberedExpiration = supportedExpirations.has(lastShare.expiration) ? lastShare.expiration : defaultShareExpiration()
+  shareForm.value = {
+    name: list.length === 1 ? list[0].name : `${list.length} 个文件`,
+    expiration: rememberedExpiration,
+    password: caps.value.sharePassword ? (lastShare.password || '') : '',
+  }
   modalFile.value = [...list]
   modal.value = 'share'
 }
@@ -1860,7 +2139,13 @@ function openShareModal() { openShareDialog(selected.value) }
 function confirmDeleteSelected() {
   if (!selected.value.length) return
   const ids = selIds(), snapUid = uid.value, snapDid = did.value
-  askConfirm(`确定彻底删除选中的 ${ids.length} 项？此操作不可撤销。`, () => run(() => remove(snapUid, snapDid, ids), '已彻底删除'), { danger: true, title: '彻底删除' })
+  askConfirm(`确定彻底删除选中的 ${ids.length} 项？此操作不可撤销。`, () => run(() => remove(snapUid, snapDid, ids), '已彻底删除', { removeIds: ids, extraModes: ['trash', 'list'] }), { danger: true, title: '彻底删除' })
+}
+
+function trashSelected() {
+  if (!selected.value.length) return
+  const ids = selIds(), snapUid = uid.value, snapDid = did.value
+  run(() => trash(snapUid, snapDid, ids), '已移入回收站', { removeIds: ids, extraModes: ['trash'] })
 }
 
 // ---------- 收藏打开 ----------
@@ -1997,8 +2282,9 @@ function onKey(e) {
         modalFile.value = selected.value[0]; inputText.value = selected.value[0].name; modal.value = 'rename'
         break
       case 'pan:delete':
-        if (!selected.value.length || !caps.value.recycleBin || mode.value === 'trash') return
-        run(() => trash(uid.value, did.value, selIds()), '已移入回收站')
+        if (!selected.value.length || mode.value === 'trash') return
+        if (caps.value.recycleBin) trashSelected()
+        else if (caps.value.permanentDelete) confirmDeleteSelected()
         break
       case 'pan:share': if (!selected.value.length || !caps.value.createShare) return; openShareModal(); break
       case 'pan:open':
@@ -2242,6 +2528,8 @@ let stopPreviewSaved
 let stopFavoritesChanged
 let stopClipboardMigration
 let stopCacheCleared
+let stopUploadCompleted
+let uploadRefreshTimer = null
 function activatePage() {
   if (pageActive) return
   pageActive = true
@@ -2298,6 +2586,16 @@ onMounted(() => {
     if (!pageActive) { dirtyDirectory = true; return }
     if (props.account) refresh()
   })
+  stopUploadCompleted = onEvent('transfer:event', (ev) => {
+    if (ev?.kind !== 'upload' || ev?.task?.status !== 'completed') return
+    if (mode.value !== 'list' || !uid.value) return
+    clearTimeout(uploadRefreshTimer)
+    uploadRefreshTimer = setTimeout(() => {
+      if (viewDisposed || !uid.value || mode.value !== 'list') return
+      if (!pageActive) { dirtyDirectory = true; return }
+      void invalidateDirCache(uid.value, did.value, 'list', dirId.value).then(() => refresh())
+    }, 350)
+  })
   activatePage()
 })
 onBeforeUnmount(() => {
@@ -2307,10 +2605,14 @@ onBeforeUnmount(() => {
   cacheEpoch++
   cancelDirectoryPrefetch()
   clearTimeout(locSaveTimer)
+  clearTimeout(postMutateRecheckTimer)
+  clearTimeout(uploadRefreshTimer)
+  colUp()
   stopPreviewSaved?.()
   stopFavoritesChanged?.()
   stopClipboardMigration?.()
   stopCacheCleared?.()
+  stopUploadCompleted?.()
   deactivatePage()
   clearTimeout(hoverTimer)
   clearTimeout(scrollMemoryTimer)
@@ -2391,25 +2693,14 @@ onBeforeUnmount(() => {
             </div>
           </Transition>
           <div
-            v-if="caps.trashView"
+            v-if="hasAnyTrashEntry"
             class="tree-node"
             :class="{ active: mode === 'trash' }"
             role="treeitem"
             :aria-selected="mode === 'trash'"
             :tabindex="mode === 'trash' ? 0 : -1"
             @click="showTrash"
-          ><span class="tn-arrow" aria-hidden="true"></span><UiIcon name="trash" :size="14" /><span class="tn-label">回收站</span></div>
-          <button
-            v-else-if="caps.trashWebUrl"
-            type="button"
-            class="tree-node"
-            role="treeitem"
-            aria-selected="false"
-            tabindex="-1"
-            title="此网盘不支持客户端回收站，前往官网管理"
-            @click="openTrashWebsite"
-          ><span class="tn-arrow" aria-hidden="true"></span><UiIcon name="trash" :size="14" /><span class="tn-label">官网回收站</span></button>
-          <button v-if="caps.localDeletionHistory" type="button" class="tree-node" role="treeitem" aria-selected="false" tabindex="-1" @click="showDeletionHistory = true"><span class="tn-arrow" aria-hidden="true"></span><UiIcon name="restore" :size="14" /><span class="tn-label">本机删除记录</span></button>
+          ><span class="tn-arrow" aria-hidden="true"></span><UiIcon name="trash" :size="15" /><span class="tn-label">回收站</span></div>
           <div class="pan-left-divider" aria-hidden="true"></div>
           <div class="pan-left-section" aria-hidden="true">目录</div>
           <div
@@ -2464,76 +2755,196 @@ onBeforeUnmount(() => {
 
         <!-- 右侧文件区（支持桌面文件拖拽上传） -->
         <DragDropZone class="pan-right pan-file-region" :disabled="mode !== 'list' || !caps.upload" @drop-files="onDropUpload" @drop="dropCloudFiles($event)">
-          <!-- 面包屑路径条（置顶、矮） -->
+          <!-- 面包屑路径条 -->
           <nav class="pathbar" aria-label="当前位置">
-            <template v-if="mode === 'list'">
-              <template v-for="(c, i) in crumbs" :key="c.id + i">
-                <span v-if="i" class="crumb-sep" aria-hidden="true">/</span>
-                <button type="button" class="crumb" :aria-current="i === crumbs.length - 1 ? 'location' : undefined" @click="goCrumb(i)">{{ c.name }}</button>
+            <div class="pathbar-crumbs">
+              <template v-if="mode === 'list'">
+                <template v-for="(c, i) in crumbs" :key="c.id + i">
+                  <span v-if="i" class="crumb-sep" aria-hidden="true">/</span>
+                  <button type="button" class="crumb" :aria-current="i === crumbs.length - 1 ? 'location' : undefined" @click="goCrumb(i)">{{ c.name }}</button>
+                </template>
               </template>
-            </template>
-            <template v-else>
-              <button type="button" class="crumb" @click="goHome">{{ rootTitle }}</button><span class="crumb-sep" aria-hidden="true">/</span><span class="crumb" aria-current="location">{{ modeTitle }}</span>
-            </template>
+              <template v-else>
+                <button type="button" class="crumb" @click="goHome">{{ rootTitle }}</button><span class="crumb-sep" aria-hidden="true">/</span><span class="crumb" aria-current="location">{{ modeTitle }}</span>
+              </template>
+            </div>
+            <button v-if="mode === 'list'" type="button" class="pathbar-copy" title="复制当前路径" aria-label="复制当前路径" @click="copyCurrentPath">
+              <UiIcon name="copy" :size="13" />
+            </button>
           </nav>
 
-          <!-- 未选中时管理目录，选中后只显示选择操作。 -->
+          <!-- 现代规整工具栏：同类操作成组分段，文案等长对齐，左右逻辑分区 -->
           <div class="toppanbtns pan-file-toolbar" role="group" aria-label="文件操作" :class="{ 'has-selection': selectedCount }">
-            <div v-if="selectedCount || listShown.length" ref="selectionTools" class="toppanbtn sel-mgmt">
-              <DropdownBtn :label="selectedCount ? `已选 ${selectedCount} 项` : rangIsSelecting ? '区间选择中' : '选择'" icon="check" :items="selectionMenuItems" :class="{ 'selection-active': selectedCount || rangIsSelecting }" title="选择" @select="onSelectionPick" />
-              <button v-if="selectedCount" type="button" class="tbtn icon" title="取消选择" aria-label="取消选择" @click="clearToolbarSelection"><UiIcon name="close" :size="14" /></button>
-            </div>
-            <div class="toppanbtn pan-directory-actions" v-if="!selectedCount && mode === 'list' && (caps.createFolder || caps.upload || fileClipboard)">
-              <button v-if="caps.createFolder" class="tbtn sm" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" @click="inputText = ''; modal = 'mkdir'"><UiIcon name="plus" :size="14" /><span class="pan-compact-label">新建</span></button>
-              <template v-if="caps.upload">
-              <button class="tbtn sm" title="上传文件 (Ctrl+U)" aria-label="上传文件" @click="pickUploadFiles"><UiIcon name="upload" :size="14" /><span class="pan-compact-label">上传</span></button>
-              <button class="tbtn sm" title="上传文件夹" aria-label="上传文件夹" @click="pickUploadFolder"><UiIcon name="folder-plus" :size="14" /><span class="pan-compact-label">传文件夹</span></button>
-            </template>
-              <button v-if="fileClipboard" class="tbtn sm" :disabled="clipboardBusy || !!fileClipboard.jobId" title="粘贴到当前目录 (Ctrl/⌘+V)" @click="pasteFiles()"><UiIcon name="copy" :size="14" />粘贴 {{ fileClipboard.files.length }}</button>
-              <button v-if="fileClipboard" class="tbtn icon" :disabled="clipboardBusy" title="清空剪贴板" @click="clearFileClipboard"><UiIcon name="close" :size="14" /></button>
-            </div>
-            <div v-if="!selectedCount" class="toppanbtn pan-search-tools" :class="{ 'is-searching': mode === 'search' && caps.search }">
-              <button class="tbtn icon pan-refresh" :aria-disabled="refreshBusy" :aria-busy="refreshBusy" title="刷新 (F5)" @click="refreshFromToolbar"><UiIcon name="refresh" :size="16" /></button>
-              <button v-if="caps.search && mode !== 'search'" ref="searchButton" class="tbtn icon" title="全盘搜索 (Ctrl/⌘+F)" @click="enterSearch"><UiIcon name="search" :size="16" /></button>
-              <button v-if="caps.offlineDownload && mode === 'list'" class="tbtn icon" title="云离线下载" @click="inputText = ''; modal = 'offline'"><UiIcon name="cloud-down" :size="16" /></button>
-              <form v-if="mode === 'search' && caps.search" class="search-quick-wrap" @submit.prevent="goSearch()">
-                <button type="submit" class="pan-search-submit" :disabled="!keyword.trim()" title="搜索" aria-label="搜索"><UiIcon name="search" :size="14" /></button>
-                <input
-                  :id="'pan-search-' + locationKey"
-                  class="search-quick"
-                  v-model="keyword"
-                  aria-label="搜索当前网盘文件"
-                  placeholder="搜索文件 (Enter)"
-                  @keydown="onSearchKey"
-                />
-                <button type="button" class="sq-clear" title="退出搜索" aria-label="退出搜索" @click="exitToolbarSearch"><UiIcon name="close" :size="13" /></button>
-              </form>
-            </div>
-            <div class="toppanbtn pan-selection-actions" v-if="selectedCount && mode !== 'trash'">
-              <button v-if="caps.download" class="tbtn" @click="doDownload()"><UiIcon name="download" :size="15" />下载</button>
-              <button v-if="caps.createShare" class="tbtn" title="分享 (Ctrl+Shift+S)" @click="openShareModal"><UiIcon name="share" :size="15" />分享</button>
-              <button v-if="caps.recycleBin" class="tbtn danger" title="删除 (Delete)" @click="run(() => trash(uid, did, selIds()), '已移入回收站')"><UiIcon name="trash" :size="15" />删除</button>
-              <DropdownBtn label="更多" icon="more-horizontal" :items="getSelectedMoreItems" title="更多" @select="onSelectedMorePick" />
-            </div>
-            <div class="toppanbtn pan-selection-actions" v-if="mode === 'trash' && selectedCount">
-              <button v-if="caps.trashRestore" class="tbtn" @click="run(() => restore(uid, did, selIds()), '已还原')"><UiIcon name="restore" :size="15" />还原</button>
-              <button v-if="caps.permanentDelete" class="tbtn danger" @click="confirmDeleteSelected"><UiIcon name="x-circle" :size="15" />彻底删除</button>
-            </div>
-            <div v-if="!selectedCount" class="toppanbtn pan-view-tools">
-              <DropdownBtn :label="sortLabel" :aria-label="`排序方式：${sortLabel}`" :icon="sortAsc ? 'sort-asc' : 'sort-desc'" :items="sortMenuItems" title="排序方式" class="pan-sort" @select="onSortPick" />
-              <div class="view-switch" role="group" aria-label="文件视图" :style="{ '--pan-view-index': viewModeIndex }">
-                <button v-for="option in viewModes" :key="option.id" type="button" class="vs-btn" :class="{ on: viewMode === option.id }" :aria-pressed="viewMode === option.id" :title="option.label" :aria-label="option.label" @click="setViewMode(option.id)"><UiIcon :name="option.icon" :size="15" /></button>
+            <!-- 固定锚点：批量选择胶囊（未选中与选中复用同一节点，无跳动） -->
+            <div v-if="!(mode === 'trash' && hasIntegratedTrash) && (selectedCount || listShown.length)" ref="selectionTools" class="toppanbtn sel-mgmt">
+              <div class="tbtn-group">
+                <DropdownBtn :label="selectedCount ? `已选 ${selectedCount} 项` : rangIsSelecting ? '区间选择' : '选择'" icon="check" :items="selectionMenuItems" :class="{ 'selection-active': selectedCount || rangIsSelecting }" title="选择" @select="onSelectionPick" />
+                <button v-if="selectedCount" type="button" class="tbtn icon" title="取消选择" aria-label="取消选择" @click="clearToolbarSelection"><UiIcon name="close" :size="14" /></button>
               </div>
+            </div>
+            <span v-if="!(mode === 'trash' && hasIntegratedTrash) && (selectedCount || listShown.length) && (selectedCount || (mode === 'list' && (caps.createFolder || caps.upload || fileClipboard)))" class="toolbar-sep" aria-hidden="true"></span>
+
+            <!-- 未选中态：主操作（上传 / 传目录+新建） + 右侧工具区（刷新/搜索/离线 | 排序 | 视图） -->
+            <template v-if="!selectedCount">
+              <div class="toppanbtn pan-directory-actions" v-if="mode === 'list' && (caps.createFolder || caps.upload || fileClipboard)">
+                <button v-if="caps.upload" class="tbtn primary" title="上传文件 (Ctrl+U)" aria-label="上传文件" @click="pickUploadFiles"><UiIcon name="upload" :size="15" /><span class="pan-compact-label">上传</span></button>
+                <div v-if="caps.upload || caps.createFolder" class="tbtn-group">
+                  <button v-if="caps.upload" class="tbtn" title="上传文件夹" aria-label="上传文件夹" @click="pickUploadFolder"><UiIcon name="folder-plus" :size="15" /><span class="pan-compact-label">传目录</span></button>
+                  <button v-if="caps.createFolder" class="tbtn" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" @click="inputText = ''; modal = 'mkdir'"><UiIcon name="plus" :size="15" /><span class="pan-compact-label">新建</span></button>
+                </div>
+                <div v-if="fileClipboard" class="tbtn-group">
+                  <button class="tbtn" :disabled="clipboardBusy || !!fileClipboard.jobId" title="粘贴到当前目录 (Ctrl/⌘+V)" @click="pasteFiles()"><UiIcon name="copy" :size="15" />粘贴 {{ fileClipboard.files.length }}</button>
+                  <button class="tbtn icon" :disabled="clipboardBusy" title="清空剪贴板" @click="clearFileClipboard"><UiIcon name="close" :size="14" /></button>
+                </div>
+              </div>
+
+              <div class="toppanbtn pan-view-tools">
+                <div class="pan-search-tools" :class="{ 'is-searching': mode === 'search' && caps.search }">
+                  <form v-if="mode === 'search' && caps.search" class="search-quick-wrap" @submit.prevent="goSearch()">
+                    <button type="submit" class="pan-search-submit" :disabled="!keyword.trim()" title="搜索" aria-label="搜索"><UiIcon name="search" :size="14" /></button>
+                    <input
+                      :id="'pan-search-' + locationKey"
+                      class="search-quick"
+                      v-model="keyword"
+                      aria-label="搜索当前网盘文件"
+                      placeholder="搜索文件 (Enter)"
+                      @keydown="onSearchKey"
+                    />
+                    <button type="button" class="sq-clear" title="退出搜索" aria-label="退出搜索" @click="exitToolbarSearch"><UiIcon name="close" :size="13" /></button>
+                  </form>
+                  <div class="tbtn-group icon-group">
+                    <button class="tbtn icon pan-refresh" :aria-disabled="refreshBusy" :aria-busy="refreshBusy" title="刷新 (F5)" aria-label="刷新" @click="refreshFromToolbar"><UiIcon name="refresh" :size="15" /></button>
+                    <button v-if="caps.search && mode !== 'search'" ref="searchButton" class="tbtn icon" title="全盘搜索 (Ctrl/⌘+F)" aria-label="全盘搜索" @click="enterSearch"><UiIcon name="search" :size="15" /></button>
+                    <button v-if="caps.offlineDownload && mode === 'list'" class="tbtn icon" title="云离线下载" aria-label="云离线下载" @click="inputText = ''; modal = 'offline'"><UiIcon name="cloud-down" :size="15" /></button>
+                  </div>
+                </div>
+                <template v-if="!(mode === 'trash' && hasIntegratedTrash)">
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+                  <DropdownBtn :label="sortLabel" :aria-label="`排序方式：${sortLabel}`" :icon="sortAsc ? 'sort-asc' : 'sort-desc'" :items="sortMenuItems" title="排序方式" class="pan-sort" @select="onSortPick" />
+                  <div class="view-switch" role="group" aria-label="文件视图" :style="{ '--pan-view-index': viewModeIndex }">
+                    <button v-for="option in viewModes" :key="option.id" type="button" class="vs-btn" :class="{ on: viewMode === option.id }" :aria-pressed="viewMode === option.id" :title="option.label" :aria-label="option.label" @click="setViewMode(option.id)"><UiIcon :name="option.icon" :size="15" /></button>
+                  </div>
+                </template>
+              </div>
+            </template>
+
+            <!-- 选中态：下载主钮 + 平铺操作胶囊 + 删除 + 更多 -->
+            <template v-else>
+              <div class="toppanbtn pan-selection-actions" v-if="mode !== 'trash'">
+                <button v-if="caps.download" class="tbtn primary" @click="doDownload()"><UiIcon name="download" :size="15" />下载</button>
+                <div class="tbtn-group">
+                  <button v-if="caps.createShare" class="tbtn" title="分享 (Ctrl+Shift+S)" @click="openShareModal"><UiIcon name="share" :size="15" />分享</button>
+                  <button v-if="caps.rename" class="tbtn" :title="selectedCount === 1 ? '重命名 (F2)' : '批量重命名'" @click="openRenameSelected"><UiIcon name="pencil" :size="15" />重命名</button>
+                  <button v-if="caps.move" class="tbtn" title="移动到" @click="modalFile = [...selected]; modal = 'movedir'"><UiIcon name="move" :size="15" />移动</button>
+                  <button v-if="caps.copy" class="tbtn" title="复制到" @click="modalFile = [...selected]; modal = 'copydir'"><UiIcon name="copy" :size="15" />复制</button>
+                  <button class="tbtn" :title="allSelectedFav ? '移出收藏' : '加入收藏'" @click="toggleFav(selected[0])"><UiIcon name="star" :size="15" />{{ allSelectedFav ? '取藏' : '收藏' }}</button>
+                  <button v-if="canMigrate" class="tbtn" title="迁移到其他网盘" @click="openMigrateSelected"><UiIcon name="migrate" :size="15" />迁移</button>
+                </div>
+                <button v-if="caps.recycleBin" class="tbtn danger" title="移入回收站 (Delete)" @click="trashSelected"><UiIcon name="trash" :size="15" />删除</button>
+                <button v-else-if="caps.permanentDelete" class="tbtn danger" title="彻底删除 (Delete)" @click="confirmDeleteSelected"><UiIcon name="trash" :size="15" />删除</button>
+                <DropdownBtn label="更多" icon="more-horizontal" :items="getSelectedMoreItems" title="更多" @select="onSelectedMorePick" />
+              </div>
+              <div class="toppanbtn pan-selection-actions" v-else-if="!hasIntegratedTrash">
+                <button v-if="caps.trashRestore" class="tbtn primary" @click="run(() => restore(uid, did, selIds()), '已还原', { removeIds: selIds(), extraModes: ['list'] })"><UiIcon name="restore" :size="15" />还原</button>
+                <button v-if="caps.permanentDelete" class="tbtn danger" @click="confirmDeleteSelected"><UiIcon name="x-circle" :size="15" />彻底删除</button>
+              </div>
+            </template>
+          </div>
+
+          <!-- 集成回收站视图（OneDrive 个人/企业、阿里云盘 OpenAPI 等无完整云回收站列表的网盘） -->
+          <div v-if="mode === 'trash' && hasIntegratedTrash" class="integrated-trash-view">
+            <div class="it-banner">
+              <div class="it-banner-info">
+                <UiIcon name="trash" :size="18" />
+                <div>
+                  <strong>集成回收站 · {{ meta.label || '当前网盘' }}</strong>
+                  <p>
+                    <template v-if="isEnterpriseOneDrive">此处记录本机在 Mnemo 中的删除操作，并支持一键读取 OneDrive 企业站点一级回收站；完整管理与二级回收站可直达官网。</template>
+                    <template v-else-if="caps.localDeletionHistory && caps.trashRestore">此处记录本机在 Mnemo 中移入回收站的文件，支持直接原地还原；网页端或历史删除记录可前往官网查看。</template>
+                    <template v-else>此处记录本机在 Mnemo 中移入回收站的文件；由于当前网盘开放接口限制，还原或清空请在官网回收站完成。</template>
+                  </p>
+                </div>
+              </div>
+              <div class="it-banner-actions">
+                <button type="button" class="tbtn" :disabled="integratedTrashBusy" @click="loadIntegratedTrash"><UiIcon name="refresh" :size="14" />刷新记录</button>
+                <button v-if="isEnterpriseOneDrive" type="button" class="tbtn primary" :disabled="integratedTrashBusy" @click="loadEnterpriseTrashPreview"><UiIcon name="cloud" :size="14" />读取企业一级回收站</button>
+                <button v-if="caps.trashWebUrl" type="button" class="tbtn" @click="openTrashWebsite"><UiIcon name="external" :size="14" />官网回收站</button>
+                <button v-if="caps.localDeletionHistory" type="button" class="tbtn danger" :disabled="integratedTrashBusy || !integratedTrashRecords.length" @click="confirmClearIntegratedTrash"><UiIcon name="trash" :size="14" />清除本机记录</button>
+              </div>
+            </div>
+
+            <div v-if="integratedTrashError" class="directory-stale" role="alert">
+              <UiIcon name="warning" :size="14" />
+              <span>{{ integratedTrashError }}</span>
+            </div>
+
+            <div class="it-content">
+              <section class="it-section">
+                <div class="it-section-head">
+                  <h3>本机删除记录</h3>
+                  <span class="it-section-cnt">{{ integratedTrashRecords.length }} 项</span>
+                </div>
+                <div v-if="integratedTrashBusy && !integratedTrashRecords.length" class="it-empty">正在读取删除记录…</div>
+                <div v-else-if="!integratedTrashRecords.length" class="workspace-empty-state">
+                  <UiIcon name="trash" :size="36" />
+                  <span class="wes-title">暂无本机删除记录</span>
+                  <span class="wes-desc">在 Mnemo 中移入回收站的文件会自动记录在此处；如需查看其他设备删除的文件，请点击上方「官网回收站」。</span>
+                </div>
+                <div v-else class="it-list">
+                  <div v-for="record in integratedTrashRecords" :key="record.fileId" class="it-row">
+                    <div class="it-row-icon" :class="'ft-' + iconOf({ name: record.name })">
+                      <UiIcon :name="iconOf({ name: record.name })" :size="18" />
+                    </div>
+                    <div class="it-row-main">
+                      <div class="it-row-name" :title="record.name">{{ record.name }}</div>
+                      <div class="it-row-meta">{{ formatTime(record.deletedAt) }} · {{ formatBytes(record.size) }} · <span class="badge">{{ deletionStatusText(record.status) }}</span></div>
+                    </div>
+                    <div class="it-row-actions">
+                      <button
+                        v-if="record.providerType === 'personal' && record.status !== 'restored'"
+                        type="button"
+                        class="tbtn primary"
+                        :disabled="integratedTrashBusy"
+                        @click="restoreIntegratedTrashRecord(record)"
+                      >
+                        <UiIcon name="restore" :size="14" />
+                        {{ ['restore_pending', 'restore_unknown'].includes(record.status) ? '核对恢复' : '原地还原' }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section v-if="enterpriseTrashSnapshot" class="it-section">
+                <div class="it-section-head">
+                  <h3>企业云端一级回收站</h3>
+                  <span class="it-section-cnt">{{ enterpriseTrashSnapshot.items?.length || 0 }} 项</span>
+                </div>
+                <p class="it-scope-hint">{{ enterpriseTrashSnapshot.scope }}</p>
+                <div v-if="!enterpriseTrashSnapshot.items?.length" class="it-empty">一级回收站为空</div>
+                <div v-else class="it-list">
+                  <div v-for="item in enterpriseTrashSnapshot.items" :key="item.siteId + item.id" class="it-row">
+                    <div class="it-row-icon" :class="'ft-' + iconOf({ name: item.name })">
+                      <UiIcon :name="iconOf({ name: item.name })" :size="18" />
+                    </div>
+                    <div class="it-row-main">
+                      <div class="it-row-name" :title="item.name">{{ item.name }}</div>
+                      <div class="it-row-meta">{{ item.location || '站点根目录' }} · {{ formatBytes(item.size) }} · {{ item.deletedAt }}</div>
+                    </div>
+                  </div>
+                </div>
+              </section>
             </div>
           </div>
 
+          <template v-else>
           <div v-if="staleError" class="directory-stale" role="status" :title="staleError">
             <UiIcon name="warning" :size="14" />
             <span>刷新失败，当前显示为本地缓存</span>
             <button type="button" :disabled="loading" @click="refresh">重试</button>
           </div>
 
-          <div v-if="viewMode === 'list' && listShown.length && !error" class="file-list-head">
+          <div v-if="viewMode === 'list' && listShown.length && !error" class="file-list-head" :style="listColStyle">
             <div class="rangselect">
               <button
                 type="button"
@@ -2546,10 +2957,12 @@ onBeforeUnmount(() => {
               ><UiIcon v-if="allSelected" name="check" :size="11" /></button>
             </div>
             <span class="fileicon" aria-hidden="true"></span>
-            <button type="button" class="filename head-sort-btn" :class="{ active: sortKey === 'name' }" @click="sortKey === 'name' ? (sortAsc = !sortAsc) : (sortKey = 'name', sortAsc = true)">名称<UiIcon v-if="sortKey === 'name'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="12" /></button>
+            <button type="button" class="filename head-sort-btn" :class="{ active: sortKey === 'name' }" @click="sortKey === 'name' ? (sortAsc = !sortAsc) : (sortKey = 'name', sortAsc = true)"><span>名称</span><UiIcon v-if="sortKey === 'name'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="13" /></button>
             <span class="fstar-mark" aria-hidden="true"></span>
-            <button type="button" class="filesize head-sort-btn" :class="{ active: sortKey === 'size' }" @click="sortKey === 'size' ? (sortAsc = !sortAsc) : (sortKey = 'size', sortAsc = false)">大小<UiIcon v-if="sortKey === 'size'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="12" /></button>
-            <button type="button" class="filetime head-sort-btn" :class="{ active: sortKey === 'time' }" @click="sortKey === 'time' ? (sortAsc = !sortAsc) : (sortKey = 'time', sortAsc = false)">修改时间<UiIcon v-if="sortKey === 'time'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="12" /></button>
+            <span class="col-resizer" :class="{ active: resizingCol === 'name-size' }" title="拖拽调整大小列宽，双击还原" @mousedown="colDown('name-size', $event)" @dblclick="resetColWidth('name-size')"></span>
+            <button type="button" class="filesize head-sort-btn" :class="{ active: sortKey === 'size' }" @click="sortKey === 'size' ? (sortAsc = !sortAsc) : (sortKey = 'size', sortAsc = false)"><span>大小</span><UiIcon v-if="sortKey === 'size'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="13" /></button>
+            <span class="col-resizer" :class="{ active: resizingCol === 'size-time' }" title="拖拽调整修改时间列宽，双击还原" @mousedown="colDown('size-time', $event)" @dblclick="resetColWidth('size-time')"></span>
+            <button type="button" class="filetime head-sort-btn" :class="{ active: sortKey === 'time' }" @click="sortKey === 'time' ? (sortAsc = !sortAsc) : (sortKey = 'time', sortAsc = false)"><span>修改时间</span><UiIcon v-if="sortKey === 'time'" :name="sortAsc ? 'chevron-up' : 'chevron-down'" :size="13" /></button>
           </div>
 
           <!-- 骨架屏加载状态 -->
@@ -2588,6 +3001,7 @@ onBeforeUnmount(() => {
             v-else-if="viewMode === 'list'"
             ref="listEl"
             class="file-list"
+            :style="listColStyle"
             role="listbox"
             aria-multiselectable="true"
             :aria-label="`${modeTitle}，共 ${listShown.length} 项`"
@@ -2707,6 +3121,18 @@ onBeforeUnmount(() => {
               <span class="wes-title">{{ mode === 'trash' ? '回收站为空' : mode === 'search' ? '没有找到匹配文件' : mode === 'favorite' ? '暂无收藏' : '空目录' }}</span>
             </div>
           </div>
+          </template>
+
+          <!-- 底部状态栏 -->
+          <footer v-if="!(mode === 'trash' && hasIntegratedTrash) && !error" class="pan-statusbar" aria-label="目录状态">
+            <span>
+              共 {{ statusSummary.total }} 项
+              <template v-if="statusSummary.folders || statusSummary.fileCount">（<template v-if="statusSummary.folders">{{ statusSummary.folders }} 个文件夹</template><template v-if="statusSummary.folders && statusSummary.fileCount">，</template><template v-if="statusSummary.fileCount">{{ statusSummary.fileCount }} 个文件</template>）</template>
+            </span>
+            <span v-if="statusSummary.totalSizeText" class="ps-sep">·</span>
+            <span v-if="statusSummary.totalSizeText">总计 {{ statusSummary.totalSizeText }}</span>
+            <span v-if="statusSummary.selCount > 0" class="ps-selected">已选 {{ statusSummary.selCount }} 项<template v-if="statusSummary.selSizeText">（{{ statusSummary.selSizeText }}）</template></span>
+          </footer>
         </DragDropZone>
       </div>
     </template>

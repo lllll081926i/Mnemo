@@ -53,6 +53,26 @@ describe('账号容量刷新', () => {
     await flushPromises()
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('刷新失败')
   })
+
+  it('同时展示每日下载限额与每月总下载限额及剩余量', async () => {
+    const account = {
+      user_id: 'pikpak_free',
+      token: {},
+      usage: { size: 600, used: 100 },
+      download_quota: { size: 200, used: 50, description: '免费账号每日下载限额（00:00 重置）' },
+      monthly_download_quota: { size: 4000, used: 500, description: '自然月下行下载限额（每月 1 日重置）' },
+    }
+    api.refreshAccountSilently.mockResolvedValue(account)
+    wrapper = mount(AccountAvatar, { props: { account }, global: { stubs: { UiIcon: true } } })
+    await flushPromises()
+    wrapper.vm.show = true
+    await nextTick()
+    const text = document.body.querySelector('.acc-pop')?.textContent || ''
+    expect(text).toContain('每日下载限额')
+    expect(text).toContain('剩余 150 B')
+    expect(text).toContain('本月下载限额')
+    expect(text).toContain('剩余 3500 B')
+  })
 })
 
 describe('容量弹窗键盘访问', () => {

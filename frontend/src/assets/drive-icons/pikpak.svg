@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" fill="none">
-  <rect width="80" height="80" rx="18" fill="#2B6BFF"/>
+  <rect width="80" height="80" fill="#2B6BFF"/>
+  <g data-circle-safe="1" transform="translate(40 40) scale(0.84) translate(-40 -40)">
   <g transform="translate(14, 17) scale(1.02)">
     <path d="M3.5 8.5L7.2 1.5C7.6 0.6 8.5 0 9.5 0H18L16.2 8.5H3.5Z" fill="#FFFFFF"/>
     <path d="M48.5 8.5L44.8 1.5C44.4 0.6 43.5 0 42.5 0H34L35.8 8.5H48.5Z" fill="#FFFFFF"/>
@@ -7,5 +8,6 @@
     <rect x="14" y="19" width="4.5" height="9" rx="2.25" fill="#2B6BFF"/>
     <rect x="33.5" y="19" width="4.5" height="9" rx="2.25" fill="#2B6BFF"/>
     <path d="M19 33C21.5 35.5 30.5 35.5 33 33" stroke="#2B6BFF" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
   </g>
 </svg>

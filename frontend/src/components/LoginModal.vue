@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { login, saveMounted, reconnectMounted, accountName, validateMountedWrite, SendGuangyaSms, SendPan139SMS, SendPan189SMS, SendThunderSMS, providerIconUrl, OpenBrowser, onEvent, ClosePikPakCaptcha, ShowPikPakCaptcha, ShowThunderVerification, CancelThunderLogin } from '../api'
+import { login, saveMounted, reconnectMounted, accountName, validateMountedConnection, validateMountedWrite, setAccountCustomMeta, SendGuangyaSms, SendPan139SMS, SendPan189SMS, SendThunderSMS, providerIconUrl, OpenBrowser, onEvent, ClosePikPakCaptcha, ShowPikPakCaptcha, ShowThunderVerification, CancelThunderLogin } from '../api'
 import UiIcon from './UiIcon.vue'
 import UiSelect from './UiSelect.vue'
 import Modal from './Modal.vue'
@@ -205,6 +205,35 @@ function fieldInputType(field) {
 function fieldInputMode(field) {
   return field.inputMode || undefined
 }
+
+const testingConn = ref(false)
+const connTestOk = ref('')
+
+async function testMountedConnection() {
+  if (testingConn.value || busy.value || !isMounted.value || props.reauthAccount) return
+  const err = validate()
+  if (err) {
+    errorText.value = err
+    connTestOk.value = ''
+    return
+  }
+  errorText.value = ''
+  connTestOk.value = ''
+  testingConn.value = true
+  try {
+    const mountedConfig = { ...mountedForm.value }
+    if (providerId.value !== 'webdav') delete mountedConfig.authType
+    delete mountedConfig.verifyWrite
+    await validateMountedConnection(providerId.value, mountedConfig)
+    connTestOk.value = '连接测试通过，目录可正常访问'
+  } catch (e) {
+    errorText.value = String(e?.message || e)
+  } finally {
+    testingConn.value = false
+  }
+}
+
+watch(mountedForm, () => { connTestOk.value = '' }, { deep: true })
 
 function applyWebDAVPreset(id) {
   const preset = webdavPresets.find((item) => item.id === id) || webdavPresets[0]
@@ -759,7 +788,11 @@ async function submit() {
       const verifyWrite = attemptProvider === 's3' && mountedConfig.verifyWrite === true
       delete mountedConfig.verifyWrite
       if (verifyWrite) await validateMountedWrite(attemptProvider, mountedConfig)
-      await saveMounted(attemptProvider, mountedConfig)
+      const created = await saveMounted(attemptProvider, mountedConfig)
+      if (attemptProvider === 'webdav' && webdavPreset.value !== 'custom' && created?.user_id) {
+        const iconFile = `${webdavPreset.value}.svg`
+        await setAccountCustomMeta(created.user_id, created.custom_name || '', iconFile).catch(() => {})
+      }
     } else {
       await login(attemptProvider, { ...form.value, ...(props.reauthAccount ? { reauth_user_id: props.reauthAccount.user_id } : {}) })
     }
@@ -980,6 +1013,11 @@ async function submit() {
                   </div>
                 </div>
 
+                <!-- 连接测试通过提示 -->
+                <div v-if="connTestOk" class="form-ok" role="status">
+                  <UiIcon name="check" :size="14" /><span>{{ connTestOk }}</span>
+                </div>
+
                 <!-- 统一错误提示（带 Shake 抖动动画） -->
                 <div v-if="errorText" class="form-error" role="alert">
                   <UiIcon name="warning" :size="14" /><span>{{ errorText }}</span>
@@ -988,7 +1026,11 @@ async function submit() {
 
               <div class="modal-actions login-actions">
                 <button class="btn" type="button" @click="emit('close')">取消</button>
-                <button class="btn primary" type="submit" :disabled="busy || smsBusy || thunderOpening || (providerId === 'pikpak' && pikpakCooldownSeconds > 0)">
+                <button v-if="isMounted && !reauthAccount" class="btn" type="button" :disabled="busy || testingConn" @click="testMountedConnection">
+                  <span v-if="testingConn" class="spin"></span>
+                  {{ testingConn ? '测试中…' : '测试连接' }}
+                </button>
+                <button class="btn primary" type="submit" :disabled="busy || testingConn || smsBusy || thunderOpening || (providerId === 'pikpak' && pikpakCooldownSeconds > 0)">
                   <span v-if="busy" class="spin spin-on-primary"></span>
                   {{ busy ? '处理中…' : (providerId === 'pikpak' && captchaUrl ? '继续登录' : (isOAuth ? '浏览器授权' : (isMounted ? '保存连接' : '登录'))) }}
                 </button>

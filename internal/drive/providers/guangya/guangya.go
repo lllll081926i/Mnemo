@@ -314,26 +314,39 @@ func (c *client) Detail(ctx context.Context, fileID string) (*File, error) {
 	return &File{FileID: fileID, FileName: fileID}, nil
 }
 
-// DownloadInfo resolves the download url.
+// DownloadInfo resolves the download url, trying the current endpoint first and
+// falling back to the legacy endpoint for accounts that still require it.
 func (c *client) DownloadInfo(ctx context.Context, fileID string) (string, error) {
-	var resp struct {
-		Data *struct {
-			SignedURL string `json:"signedURL"`
-			URL       string `json:"downloadUrl"`
-		} `json:"data"`
+	var failures []error
+	for _, endpoint := range []string{
+		"/userres/v1/get_res_download_url",
+		"/nd.bizuserres.s/v1/get_res_download_url",
+	} {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		var resp struct {
+			Data *struct {
+				SignedURL string `json:"signedURL"`
+				URL       string `json:"downloadUrl"`
+			} `json:"data"`
+		}
+		err := c.post(ctx, endpoint, map[string]any{"fileId": fileID}, &resp)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", endpoint, err))
+			continue
+		}
+		if resp.Data != nil {
+			if url := strings.TrimSpace(firstNonEmpty(resp.Data.SignedURL, resp.Data.URL)); url != "" {
+				return url, nil
+			}
+		}
+		failures = append(failures, fmt.Errorf("%s: 获取下载地址为空", endpoint))
 	}
-	err := c.post(ctx, "/nd.bizuserres.s/v1/get_res_download_url", map[string]any{"fileId": fileID}, &resp)
-	if err != nil {
-		return "", err
+	if len(failures) > 0 {
+		return "", errors.Join(failures...)
 	}
-	if resp.Data == nil {
-		return "", errors.New("guangya: 获取下载地址失败")
-	}
-	url := firstNonEmpty(resp.Data.SignedURL, resp.Data.URL)
-	if url == "" {
-		return "", errors.New("guangya: 获取下载地址失败")
-	}
-	return url, nil
+	return "", errors.New("guangya: 获取下载地址失败")
 }
 
 // Mkdir creates a folder.

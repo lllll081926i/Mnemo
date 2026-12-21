@@ -132,16 +132,27 @@ func TestPikPakDailyDownloadQuotaTrackingAndReset(t *testing.T) {
 		t.Fatalf("after 3GiB download: %+v, err=%v", got.DownloadQuota, err)
 	}
 
-	// 触发限额命中后直接封顶至 20 GiB。
+	// 触发限额命中后直接封顶至 20 GiB，且本月用量应同步累计为 3 GiB。
 	a.recordAccountDownloadBytes(freeAcc.UserID, 0, true)
 	got, err = st.GetAccount(freeAcc.UserID)
 	if err != nil || got.DownloadQuota == nil || got.DownloadQuota.Used != 20<<30 {
 		t.Fatalf("after limit hit: %+v, err=%v", got.DownloadQuota, err)
 	}
+	if got.MonthlyDownloadQuota == nil || got.MonthlyDownloadQuota.Size != 4<<40 || got.MonthlyDownloadQuota.Used != 3<<30 {
+		t.Fatalf("unexpected free monthly download quota: %+v", got.MonthlyDownloadQuota)
+	}
 
-	// VIP 账号不受免费 20 GiB 限额约束。
+	// VIP 账号不受免费 20 GiB 日限额约束，但仍具备 4 TiB/月基础下行限额。
 	syncAccountUsage(vipAcc)
 	if vipAcc.DownloadQuota != nil {
 		t.Fatalf("VIP account should not have free daily download quota: %+v", vipAcc.DownloadQuota)
+	}
+	if vipAcc.MonthlyDownloadQuota == nil || vipAcc.MonthlyDownloadQuota.Size != 4<<40 || vipAcc.MonthlyDownloadQuota.Used != 0 {
+		t.Fatalf("VIP account should have 4 TiB monthly download quota: %+v", vipAcc.MonthlyDownloadQuota)
+	}
+	a.recordAccountDownloadBytes(vipAcc.UserID, 5<<30, false)
+	gotVip, err := st.GetAccount(vipAcc.UserID)
+	if err != nil || gotVip.MonthlyDownloadQuota == nil || gotVip.MonthlyDownloadQuota.Used != 5<<30 {
+		t.Fatalf("VIP monthly quota tracking failed: %+v err=%v", gotVip.MonthlyDownloadQuota, err)
 	}
 }

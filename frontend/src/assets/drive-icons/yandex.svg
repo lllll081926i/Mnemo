@@ -1,4 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect x="5" y="5" width="54" height="54" rx="15" fill="#FC3F1D"/>
-  <path d="M36 16h-5c-8 0-12 5-12 11 0 5 2.5 8 7 10L18 48h8l8-12 3 1v11h7V16h-8Zm1 15-3-1c-3-1-5-2.7-5-5.2 0-2.5 1.8-4.2 5-4.2h3v10.4Z" fill="#fff"/>
+  <defs>
+    <linearGradient id="ydx-bg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="url(#ydx-bg)"/>
+  <!-- Yandex Disk 标志性飞碟云盘 -->
+  <ellipse cx="32" cy="36.5" rx="17.5" ry="7.2" fill="#FFFFFF"/>
+  <path d="M21 34.5c1.2-7 5.6-12 11-12s9.8 5 11 12H21Z" fill="#EFF6FF"/>
+  <ellipse cx="32" cy="37.5" rx="7.5" ry="2.6" fill="#2563EB" fill-opacity="0.25"/>
+  <circle cx="32" cy="28.5" r="2.6" fill="#FC3F1D"/>
 </svg>

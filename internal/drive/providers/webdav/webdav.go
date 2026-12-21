@@ -57,9 +57,10 @@ func connAllowsPrivateNetwork(c drive.Context) bool {
 	return c.Token != nil && c.Token.Conn != nil && c.Token.Conn.AllowPrivateNetwork
 }
 
-// RefreshAccount reads the optional RFC 4331 quota properties. Servers that
-// do not implement quota discovery keep their capacity as unknown without
-// triggering additional fallback scans.
+// RefreshAccount verifies that the configured root collection is still
+// reachable and then reads the optional RFC 4331 quota properties. Servers
+// that do not implement quota discovery keep their capacity as unknown without
+// falsely hiding real connection or credential failures.
 func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *model.TokenInfo) (*model.TokenInfo, error) {
 	if token == nil || token.Conn == nil {
 		return nil, drive.AuthExpired("WebDAV 连接不存在，请重新连接")
@@ -68,12 +69,19 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 	if err != nil {
 		return token, err
 	}
+	if err := client.CheckCollection(ctx); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "webdav:") && strings.Contains(err.Error(), " 401") {
+			return token, drive.AuthExpired("WebDAV 登录凭据无效，请重新连接")
+		}
+		return token, err
+	}
 	used, total, err := client.Quota(ctx, "/")
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "webdav:") && strings.Contains(err.Error(), " 401") {
 			return token, drive.AuthExpired("WebDAV 登录凭据无效，请重新连接")
 		}
-		return token, err
+		// Quota is optional once root collection connectivity is verified.
+		return token, nil
 	}
 	if total > 0 {
 		token.UsedSize = used

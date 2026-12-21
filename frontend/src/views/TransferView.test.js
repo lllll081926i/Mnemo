@@ -744,24 +744,25 @@ describe('传输页刷新调度', () => {
     expect(wrapper.text()).toContain('range http 503')
   })
 
-  it('文件夹只占用一条下载行，子任务在行内展开', async () => {
+  it('文件夹下载默认直接展开展示每一个真实文件的下载进度，并支持按需收起分组', async () => {
     api.ListDownloads.mockResolvedValueOnce([
-      { id: 'folder', isDir: true, name: '文件夹', status: 'downloading', stage: 'scanning', totalFiles: 1, completedFiles: 0, localPath: 'folder' },
-      { id: 'file', groupId: 'folder', name: 'file.txt', status: 'queued', localPath: 'folder/file.txt' },
+      { id: 'folder', isDir: true, name: '文件夹', status: 'downloading', scanDone: true, totalFiles: 2, completedFiles: 0, progress: 35, localPath: 'D:/dl/文件夹' },
+      { id: 'file-1', groupId: 'folder', name: 'video.mp4', status: 'downloading', progress: 60, speed: 2048, size: 1000, localPath: 'D:/dl/文件夹/sub/video.mp4' },
+      { id: 'file-2', groupId: 'folder', name: 'notes.txt', status: 'queued', progress: 0, size: 500, localPath: 'D:/dl/文件夹/notes.txt' },
     ])
     wrapper = mount(TransferView, { props: { accounts: [], providers: [] }, global: { stubs: { UiIcon: true } } })
     await flushPromises()
-    expect(wrapper.findAll('.taskrow')).toHaveLength(1)
-    expect(wrapper.text()).toContain('扫描目录')
-    expect(wrapper.text()).toContain('查看文件（1/1）')
-    const details = wrapper.get('.folder-task-details')
-    expect(details.findAll('.folder-task-child')).toHaveLength(0)
-    details.element.open = true
-    await details.trigger('toggle')
-    expect(details.get('.folder-task-child').text()).toContain('file.txt')
-    details.element.open = false
-    await details.trigger('toggle')
-    expect(details.findAll('.folder-task-child')).toHaveLength(0)
+    expect(wrapper.findAll('.dl-folder-group')).toHaveLength(1)
+    expect(wrapper.findAll('.taskrow')).toHaveLength(2)
+    expect(wrapper.text()).toContain('文件夹')
+    expect(wrapper.text()).toContain('video.mp4')
+    expect(wrapper.text()).toContain('60%')
+    expect(wrapper.text()).toContain('notes.txt')
+    expect(wrapper.find('.dl-folder-items').exists()).toBe(true)
+    await wrapper.get('.dl-folder-toggle').trigger('click')
+    expect(wrapper.find('.dl-folder-items').exists()).toBe(false)
+    await wrapper.get('.dl-folder-toggle').trigger('click')
+    expect(wrapper.find('.dl-folder-items').exists()).toBe(true)
   })
 })
 

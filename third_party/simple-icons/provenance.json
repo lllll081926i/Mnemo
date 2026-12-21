@@ -8,79 +8,79 @@
   "assets": [
     {
       "path": "frontend/src/assets/drive-icons/box.svg",
-      "sha256": "43ff99fec94589c709d7d035c98ecf0791f9cb080f95b3cb7618d007c95dac34"
+      "sha256": "f9bdf2b4f858a1df8510bb8aed20ba57f5631db12e24bc0b5772f3007318a909"
     },
     {
       "path": "frontend/src/assets/drive-icons/mega.svg",
-      "sha256": "f0ef9479de31d7514ae22c44bd311abf8312efbee63eee242171a4703d76ba93"
+      "sha256": "ce42f7f570cf51b72031272ebf3090fb657fc8bf923c9c636b5ab60e1b8a6d8e"
     },
     {
       "path": "frontend/src/assets/drive-icons/protondrive.svg",
-      "sha256": "dba41939d678c47663a9f7508b127aac19d8b9ab8400a92a795bfcf03c248ba9"
+      "sha256": "40741c114f8ff15bb96e16b3717fa0558861d099dd87cf566d47511c23d47004"
     },
     {
       "path": "frontend/src/assets/drive-icons/icloud.svg",
-      "sha256": "87b4223ceabd2193cf62d51c9dc4ca2486d6a4c6c77e3bf7f2de92002baf06e0"
+      "sha256": "afffaf9c115f395ab4fe4067c1bea9eb8a3f81872263154223d1a9c281eb2e20"
     },
     {
       "path": "frontend/src/assets/drive-icons/tresorit.svg",
-      "sha256": "a03615e322f32c3a7ff9c45029810286a04c29ece3d16b588e3c9d832cf31319"
+      "sha256": "475b10d70a4ce4cf37a29c2ff2865d4778ed926127496b8f9cf7270913b77ef2"
     },
     {
       "path": "frontend/src/assets/drive-icons/filen.svg",
-      "sha256": "4fc2fe37ae688621c6cd600cebf748892d3c79476252d33722bec46b7d164278"
+      "sha256": "295d58fbbd1b4224da2338fabed4b2d5caaab222e542acb3303ef798c39b325c"
     },
     {
       "path": "frontend/src/assets/drive-icons/backblaze.svg",
-      "sha256": "4f7d438ea5e8e3aec98c2e85644bba7177b6a77045639de5d8d060d393a0c07d"
+      "sha256": "daac9d09df4a9a23b69e9fddfcf5bf23ad0abe86b18cf26c53342343f285e265"
     },
     {
       "path": "frontend/src/assets/drive-icons/cloudflare.svg",
-      "sha256": "22d3430a28ccbd7eb659ec0aa5bf50f615688690d4e44bc93e10f456c6627b03"
+      "sha256": "ffa963a95643550f4226210e8625e92b94dd8a87b2c3855651ca883b66f6465a"
     },
     {
       "path": "frontend/src/assets/drive-icons/wasabi.svg",
-      "sha256": "09e0ebd7be95b89f0cd547063ce5d6e356d89200565fb40a513fc6ecfa60b3ca"
+      "sha256": "8741ba7a28565a5e80e46d0ac35764ee0faf70ad0333e0675dfb5e5edb4aedca"
     },
     {
       "path": "frontend/src/assets/drive-icons/minio.svg",
-      "sha256": "f02f32e7040e1bac39006f7f6a47d1bfab6f085249848229eca63bac1f59e6ba"
+      "sha256": "e0fc8416932a9c61f7c40b4340183ce1e84fbd30a1941bb96b29043b1800dee0"
     },
     {
       "path": "frontend/src/assets/drive-icons/digitalocean.svg",
-      "sha256": "2736ec7de1d04929746fb7bb58d7aae0afa1121d4e7ffb643b980e38d7acd641"
+      "sha256": "3d54864b381fbf4ce58c4d6b4a6db0e9a67b74646466585e0dc0973ded7c26ee"
     },
     {
       "path": "frontend/src/assets/drive-icons/qnap.svg",
-      "sha256": "b996f40db88014ddc603217bb2b74b7806a9ae80a8b52ff43bc6e99f837b1bec"
+      "sha256": "660d55d1a73980d45f7b7b5449dbcb9fdca17cbd689fe9685acf6c17384a86e1"
     },
     {
       "path": "frontend/src/assets/drive-icons/truenas.svg",
-      "sha256": "51ebb5f71aca24a331f5bc9b9785678178bfc981cec724597ffbc42da3d3bffb"
+      "sha256": "c897896e3aa4463725017e3f626e57ef9a78dbaf84aaaf4eec42ef5581a8d255"
     },
     {
       "path": "frontend/src/assets/drive-icons/hetzner.svg",
-      "sha256": "db11e67b1050943f6df288ae6ce37f64ce9271854331efc683f6e1952b7c3701"
+      "sha256": "870a6df5af8f706993691eaeb2bcf87043c8ec9e1cca9ecb75135f7e2272cb52"
     },
     {
       "path": "frontend/src/assets/drive-icons/ovh.svg",
-      "sha256": "bb8bc63e4b1b62bfa999f9594c29f779edb01cac753d9b8385a2c6143d0a7875"
+      "sha256": "40b43932e79447accb45544c3c85f5297e9833b4dab0c5935cc3c9635570c80a"
     },
     {
       "path": "frontend/src/assets/drive-icons/syncthing.svg",
-      "sha256": "6f0cebb406da36fe1bfb12d2aaef767bffad39a523fb8da1c0b703b65720958d"
+      "sha256": "2132152ab1084b625365062c14c7326a3095546ef42ad0061e5462c26e18edaf"
     },
     {
       "path": "frontend/src/assets/drive-icons/rclone.svg",
-      "sha256": "97283ee914467389683729dd9b4705550dc50d3a57bf9e54cb0c8ca855166331"
+      "sha256": "b3fc61248757fb8e505e478d92f5bd3c68f237e0efbc15c19f33cf150c6883fa"
     },
     {
       "path": "frontend/src/assets/drive-icons/ceph.svg",
-      "sha256": "033b49d69c82df914af6d495018728d368a1552181c5dc02bb8de7536cd9e8a0"
+      "sha256": "c6cb7d97a4d7ef9e260fdd4779747b30b54e9702252326659a182d43ef1790fb"
     },
     {
       "path": "frontend/src/assets/drive-icons/scaleway.svg",
-      "sha256": "66bade137fdcfe0198062cead93e32796dbff31f3224a4b4c4c56f2145190201"
+      "sha256": "06772a63d03f3a7af35b9f1d7c4a9d0d4830b91108848bad6e9cf0b5d23a90ca"
     }
   ]
 }

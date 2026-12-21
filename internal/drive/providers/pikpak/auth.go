@@ -645,21 +645,22 @@ func authSignIn(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, e
 		name = username
 	}
 	tok := &model.TokenInfo{
-		TokenFrom:          providerID,
-		AccessToken:        auth.AccessToken,
-		RefreshToken:       auth.RefreshToken,
-		ExpiresIn:          auth.ExpiresIn,
-		TokenType:          auth.TokenType,
-		UserID:             model.BuildUserID(providerID, accountID),
-		ProviderAccountID:  accountID,
-		UserName:           name,
-		NickName:           name,
-		Name:               name,
-		Avatar:             auth.Avatar,
-		DeviceID:           deviceID,
-		UsedSize:           used,
-		TotalSize:          total,
-		DailyDownloadLimit: dailyLimit,
+		TokenFrom:            providerID,
+		AccessToken:          auth.AccessToken,
+		RefreshToken:         auth.RefreshToken,
+		ExpiresIn:            auth.ExpiresIn,
+		TokenType:            auth.TokenType,
+		UserID:               model.BuildUserID(providerID, accountID),
+		ProviderAccountID:    accountID,
+		UserName:             name,
+		NickName:             name,
+		Name:                 name,
+		Avatar:               auth.Avatar,
+		DeviceID:             deviceID,
+		UsedSize:             used,
+		TotalSize:            total,
+		DailyDownloadLimit:   dailyLimit,
+		MonthlyDownloadLimit: PikPakMonthlyDownloadLimit,
 	}
 	logging.Info("PikPak sign-in completed", "duration", logging.Duration(started))
 	return tok, nil

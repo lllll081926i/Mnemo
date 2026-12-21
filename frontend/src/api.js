@@ -113,6 +113,11 @@ export function saveMounted(provider, conn) { return driveCall('连接网盘', A
 export function reconnectMounted(userId, accessKey, secret, sessionToken) {
   return driveCall('重新连接网盘', App.ReconnectMountedAccount(userId, accessKey, secret, sessionToken))
 }
+export function validateMountedConnection(provider, conn) {
+  const fn = App.ValidateMountedConnection || (typeof window !== 'undefined' && window.go?.app?.App?.ValidateMountedConnection)
+  if (typeof fn !== 'function') return Promise.resolve(null)
+  return driveCall('测试连接', fn(provider, conn))
+}
 export function validateMountedWrite(provider, conn) { return driveCall('验证写入权限', App.ValidateMountedWrite(provider, conn)) }
 export function removeAccount(userId) { return App.RemoveAccount(userId) }
 export function renameMountedAccount(userId, name) { return App.RenameMountedAccount(userId, name) }
