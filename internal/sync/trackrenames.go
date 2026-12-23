@@ -2,7 +2,13 @@ package sync
 
 import (
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,7 +33,7 @@ func collapseTrackedRenames(cfg Config, changes []Change, caps drive.Capabilitie
 	}
 	makeKey := func(p string, size int64, hash string) (renameKey, bool) {
 		h := strings.ToLower(strings.TrimSpace(hash))
-		if size <= 0 || h == "" {
+		if size <= 0 || h == "" || strings.HasSuffix(h, ":") {
 			return renameKey{}, false
 		}
 		return renameKey{dir: path.Dir(p), size: size, hash: h}, true
@@ -141,5 +147,91 @@ func (e *Engine) renameRemoteEntry(ctx context.Context, cfg Config, c Change) er
 	if c.Remote == nil || c.Remote.RemoteID == "" {
 		return fmt.Errorf("缺少远端文件 ID，无法重命名 %s", c.FromPath)
 	}
+	if err := checkPlannedRemote(ctx, cfg, c.Path, nil); err != nil {
+		return err
+	}
 	return drive.RenameContext(ctx, cfg.UserID, cfg.DriveID, c.Remote.RemoteID, path.Base(c.Path))
+}
+
+// 只有另一侧存在同目录、同大小且校验算法已知的候选时才读取本地文件。
+func hashRenameCandidates(ctx context.Context, changes []Change, caps drive.Capabilities) error {
+	type key struct {
+		dir, action string
+		size        int64
+	}
+	algorithms := map[key]string{}
+	for _, c := range changes {
+		if c.Remote == nil || c.Local != nil || c.Remote.Size <= 0 {
+			continue
+		}
+		var action string
+		switch {
+		case c.Action == "delete-remote" && caps.Rename:
+			action = "upload"
+		case c.Action == "download":
+			action = "delete-local"
+		default:
+			continue
+		}
+		algo, value, _ := strings.Cut(strings.ToLower(c.Remote.Hash), ":")
+		if value == "" {
+			continue
+		}
+		k := key{path.Dir(c.Path), action, c.Remote.Size}
+		if prev, ok := algorithms[k]; ok && prev != algo {
+			algo = ""
+		}
+		algorithms[k] = algo
+	}
+	for _, c := range changes {
+		if c.Local == nil || c.Remote != nil {
+			continue
+		}
+		algo := algorithms[key{path.Dir(c.Path), c.Action, c.Local.Size}]
+		var h hash.Hash
+		switch strings.ReplaceAll(algo, "-", "") {
+		case "md5":
+			h = md5.New()
+		case "sha1":
+			h = sha1.New()
+		case "sha256":
+			h = sha256.New()
+		default:
+			continue
+		}
+		sum, err := readCandidate(ctx, c.Local, h)
+		if err != nil {
+			return err
+		}
+		c.Local.Hash = algo + ":" + sum
+	}
+	return nil
+}
+
+func readCandidate(ctx context.Context, l *Entry, h hash.Hash) (string, error) {
+	f, err := os.Open(l.LocalPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		_, err := io.CopyN(h, f, 1<<20)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	st, err := os.Lstat(l.LocalPath)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || st.Size() != l.Size || st.ModTime().UnixNano() != l.ModTimeNano {
+		return "", fmt.Errorf("计算校验值时本地文件发生变化: %s", l.RemoteName)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

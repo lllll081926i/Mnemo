@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { resolvedChange } from '../sync-risk'
 import UiSelect from './UiSelect.vue'
 
 const props = defineProps({
@@ -12,6 +13,15 @@ const emit = defineEmits(['choose'])
 const actionLabels = { upload: '上传', download: '下载', 'rename-local': '重命名本地', 'rename-remote': '重命名网盘', 'delete-local': '删除本地', 'delete-remote': '删除网盘', conflict: '冲突' }
 const actionOptions = [{ value: '', label: '全部操作' }, ...Object.entries(actionLabels).map(([value, label]) => ({ value, label }))]
 const conflictOptions = [{ value: 'keep-both', label: '保留两份' }, { value: 'local', label: '使用本地' }, { value: 'remote', label: '使用网盘' }]
+const resultOf = change => resolvedChange(change, props.choices, props.policy)
+function optionsFor(change) {
+  return conflictOptions.map(option => {
+    const resolution = change.resolutions?.[option.value]
+    const label = resolution?.action?.startsWith('delete-') ? actionLabels[resolution.action] + '副本' :
+      option.value === 'keep-both' && resolution && resolution.action !== 'keep-both' ? '恢复缺失副本' : option.label
+    return { ...option, label: resolution?.blocked ? label + '（不可用）' : label, disabled: !!resolution?.blocked }
+  })
+}
 const policyLabels = { local: '本地', remote: '网盘', 'keep-both': '保留两份' }
 const filter = ref('')
 const action = ref('')
@@ -24,7 +34,7 @@ const filtered = computed(() => {
   const selectedAction = action.value
   if (!term && !selectedAction) return props.changes
   const paths = term ? normalizedPaths.value : null
-  return props.changes.filter((change, index) => (!selectedAction || change.action === selectedAction) && (!paths || paths[index].includes(term)))
+  return props.changes.filter((change, index) => (!selectedAction || change.action === selectedAction || resultOf(change).action === selectedAction) && (!paths || paths[index].includes(term)))
 })
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const current = computed(() => Math.min(page.value, pages.value))
@@ -45,9 +55,9 @@ const formatDate = timestamp => timestamp ? new Date(timestamp * 1000).toLocaleS
         <span>
           <strong>{{ change.fromPath ? `${change.fromPath} → ${change.path}` : change.path }}</strong>
           <small>{{ actionLabels[change.action] }} · 本地 {{ change.local?.size ?? '不存在' }} / 网盘 {{ change.remote?.size ?? '不存在' }}</small>
-          <small v-if="change.action === 'conflict'">修改时间：本地 {{ formatDate(change.local?.modTime) }} / 网盘 {{ formatDate(change.remote?.modTime) }}</small>
+          <small v-if="change.action === 'conflict'">{{ resultOf(change).blocked || actionLabels[resultOf(change).action] || "保留两份" }} · 修改时间：本地 {{ formatDate(change.local?.modTime) }} / 网盘 {{ formatDate(change.remote?.modTime) }}</small>
         </span>
-        <UiSelect v-if="change.action === 'conflict'" class="sync-preview-conflict" :model-value="choices[change.path]" :disabled="busy" :aria-label="`冲突策略：${change.path}`" :placeholder="`默认：${policyLabels[policy] || policyLabels['keep-both']}`" :options="conflictOptions" @update:model-value="emit('choose', change.path, $event)" />
+        <UiSelect v-if="change.action === 'conflict'" class="sync-preview-conflict" :model-value="choices[change.path] || policy || 'keep-both'" :disabled="busy" :aria-label="`冲突策略：${change.path}`" :placeholder="`默认：${policyLabels[policy] || policyLabels['keep-both']}`" :options="optionsFor(change)" @update:model-value="emit('choose', change.path, $event)" />
       </div>
     </div>
     <p v-else class="sync-preview-empty">{{ changes.length ? '没有匹配的差异' : '没有需要处理的变化' }}</p>

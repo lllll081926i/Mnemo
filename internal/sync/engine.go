@@ -148,7 +148,12 @@ func remoteTree(ctx context.Context, cfg Config) ([]Entry, error) {
 		if err != nil {
 			return err
 		}
+		seen := map[string]bool{}
 		for _, f := range files {
+			if strings.TrimSpace(f.FileID) == "" || f.Name == "" || strings.ContainsAny(f.Name, "/\\") || seen[f.Name] {
+				return fmt.Errorf("网盘目录含重名文件、无效名称或空 ID，无法同步: %s/%s", relPrefix, f.Name)
+			}
+			seen[f.Name] = true
 			rel := f.Name
 			if relPrefix != "" {
 				rel = relPrefix + "/" + f.Name
@@ -371,7 +376,7 @@ func ensureRemoteDir(ctx context.Context, cfg Config, relDir string) (string, er
 			continue
 		}
 		// check if it already exists under parentID
-		existing, err := drive.ListDirContext(ctx, cfg.UserID, cfg.DriveID, parentID, nil)
+		existing, err := drive.ListDirAllContext(ctx, cfg.UserID, cfg.DriveID, parentID, nil)
 		if err != nil {
 			return "", err
 		}
@@ -392,6 +397,9 @@ func ensureRemoteDir(ctx context.Context, cfg Config, relDir string) (string, er
 		}
 		if res.Error != "" {
 			return "", &driveError{op: "Mkdir", msg: res.Error}
+		}
+		if res.FileID == "" {
+			return "", fmt.Errorf("无法确认新建网盘目录: %s", part)
 		}
 		parentID = res.FileID
 	}

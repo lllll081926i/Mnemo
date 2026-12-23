@@ -206,18 +206,21 @@ func (a *App) cancelAllSyncRuns() {
 }
 
 // ListSyncConfigs lists persisted sync jobs.
-func (a *App) ListSyncConfigs() []sync.Config {
+func (a *App) ListSyncConfigs() ([]sync.Config, error) {
 	st, err := a.storeOrError()
 	if err != nil {
-		logging.Warn("sync configurations unavailable", "error", err)
-		return nil
+		return nil, err
 	}
 	list, err := st.ListSyncConfigs()
 	if err != nil {
-		logging.Warn("sync configurations load failed", "error", err)
-		return nil
+		return nil, fmt.Errorf("读取同步配置失败: %w", err)
 	}
-	return list
+	for i := range list {
+		if list[i].IntervalMin <= 0 {
+			list[i].Enabled = false
+		}
+	}
+	return list, nil
 }
 
 // SaveSyncConfig persists a sync job.
@@ -228,6 +231,10 @@ func (a *App) SaveSyncConfig(cfg sync.Config) error {
 	st, err := a.storeOrError()
 	if err != nil {
 		return err
+	}
+	if cfg.IntervalMin <= 0 {
+		cfg.Enabled = false
+		cfg.IntervalMin = 0
 	}
 	if err := st.SaveSyncConfig(cfg); err != nil {
 		logging.Error("sync configuration save failed", "job_id", cfg.ID, "error", err)

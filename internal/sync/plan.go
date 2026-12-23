@@ -11,17 +11,24 @@ import (
 	"mnemo-go/internal/model"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
+type Resolution struct {
+	Action  string `json:"action"`
+	Blocked string `json:"blocked,omitempty"`
+}
+
 type Change struct {
-	Path     string `json:"path"`
-	FromPath string `json:"fromPath,omitempty"`
-	Action   string `json:"action"`
-	Local    *Entry `json:"local,omitempty"`
-	Remote   *Entry `json:"remote,omitempty"`
+	Resolutions map[string]Resolution `json:"resolutions,omitempty"`
+	Path        string                `json:"path"`
+	FromPath    string                `json:"fromPath,omitempty"`
+	Action      string                `json:"action"`
+	Local       *Entry                `json:"local,omitempty"`
+	Remote      *Entry                `json:"remote,omitempty"`
 }
 type Plan struct {
 	SnapshotTotal int      `json:"snapshotTotal"`
@@ -39,6 +46,10 @@ func configScope(cfg Config) string {
 
 func localChanged(entry, baseline Entry) bool {
 	return entry.Size != baseline.LocalSize || entry.ModTime != baseline.LocalTime || baseline.LocalTimeNano != 0 && entry.ModTimeNano != baseline.LocalTimeNano
+}
+
+func remoteChanged(r, s Entry) bool {
+	return r.RemoteID != s.RemoteID || r.Size != s.RemoteSize || r.ModTime != s.RemoteTime || r.Hash != s.Hash
 }
 
 func planChanges(cfg Config, local, remote, snapshot []Entry) []Change {
@@ -72,56 +83,35 @@ func planChanges(cfg Config, local, remote, snapshot []Entry) []Change {
 		if rok {
 			c.Remote = &r
 		}
-		switch cfg.Direction {
-		case "push":
-			if lok && (!rok || l.Size != r.Size || l.ModTime > r.ModTime) {
-				c.Action = "upload"
-			}
-			if !lok && rok && tracked && cfg.DeletePropagation {
-				c.Action = "delete-remote"
-			}
-		case "pull":
-			if rok && (!lok || l.Size != r.Size || r.ModTime > l.ModTime) {
-				c.Action = "download"
-			}
-			if lok && !rok && tracked && cfg.DeletePropagation {
+		paired := tracked && s.Paired
+		switch {
+		case lok && !rok:
+			if paired && cfg.DeletePropagation && cfg.Direction != "push" {
 				c.Action = "delete-local"
-			}
-		default:
-			if lok && !rok {
-				c.Action = "upload"
-				if tracked && s.Paired && cfg.DeletePropagation {
-					if !localChanged(l, s) {
-						c.Action = "delete-local"
-					} else {
-						c.Action = "conflict"
-					}
-				}
-			} else if !lok && rok {
-				c.Action = "download"
-				if tracked && s.Paired && cfg.DeletePropagation {
-					if r.Size == s.RemoteSize && r.ModTime == s.RemoteTime && r.Hash == s.Hash {
-						c.Action = "delete-remote"
-					} else {
-						c.Action = "conflict"
-					}
-				}
-			} else if lok && rok {
-				if tracked && s.Paired {
-					lc := localChanged(l, s)
-					rc := r.Size != s.RemoteSize || r.ModTime != s.RemoteTime || r.Hash != s.Hash
-					if lc && rc {
-						c.Action = "conflict"
-					} else if lc {
-						c.Action = "upload"
-					} else if rc {
-						c.Action = "download"
-					}
-				} else {
-					// Without a paired baseline, matching size/timestamps do not
-					// prove matching contents. Require an explicit conflict policy.
+				if localChanged(l, s) {
 					c.Action = "conflict"
 				}
+			} else if cfg.Direction != "pull" {
+				c.Action = "upload"
+			}
+		case rok && !lok:
+			if paired && cfg.DeletePropagation && cfg.Direction != "pull" {
+				c.Action = "delete-remote"
+				if remoteChanged(r, s) {
+					c.Action = "conflict"
+				}
+			} else if cfg.Direction != "push" {
+				c.Action = "download"
+			}
+		case lok && rok:
+			lc, rc := localChanged(l, s), remoteChanged(r, s)
+			switch {
+			case !paired || lc && rc || lc && cfg.Direction == "pull" || rc && cfg.Direction == "push":
+				c.Action = "conflict"
+			case lc:
+				c.Action = "upload"
+			case rc:
+				c.Action = "download"
 			}
 		}
 		if c.Action != "" {
@@ -129,6 +119,45 @@ func planChanges(cfg Config, local, remote, snapshot []Entry) []Change {
 		}
 	}
 	return out
+}
+
+func resolveChange(c Change, policy string, caps drive.Capabilities) Resolution {
+	a := c.Action
+	if a == "conflict" {
+		switch policy {
+		case "local":
+			a = "upload"
+			if c.Local == nil {
+				a = "delete-remote"
+			}
+		case "remote":
+			a = "download"
+			if c.Remote == nil {
+				a = "delete-local"
+			}
+		case "keep-both":
+			a = "keep-both"
+			if c.Local == nil {
+				a = "download"
+			} else if c.Remote == nil {
+				a = "upload"
+			}
+		default:
+			return Resolution{Blocked: "请选择冲突处理方式"}
+		}
+	}
+	res := Resolution{Action: a}
+	switch {
+	case (a == "download" || a == "keep-both") && !caps.Download:
+		res.Blocked = "该网盘不支持下载"
+	case (a == "upload" || a == "keep-both") && !caps.Upload:
+		res.Blocked = "该网盘不支持上传"
+	case a == "delete-remote" && !caps.RecycleBin && !caps.PermanentDelete:
+		res.Blocked = "该网盘不支持同步删除"
+	case (a == "upload" || a == "keep-both") && c.Remote != nil && !slices.Contains(caps.UploadConflictPolicies, driveutil.ConflictPolicyOverwrite):
+		res.Blocked = "该网盘不支持覆盖同名文件"
+	}
+	return res
 }
 
 func (e *Engine) Preview(ctx context.Context, cfg Config) (*Plan, error) {
@@ -167,40 +196,27 @@ func (e *Engine) Preview(ctx context.Context, cfg Config) (*Plan, error) {
 	sum := sha256.Sum256(data)
 	plan := &Plan{Token: hex.EncodeToString(sum[:]), Changes: planChanges(cfg, local, remote, snapshot), SnapshotTotal: len(snapshot)}
 	caps := drive.RegistryCaps(drive.ProviderOf(cfg.UserID, cfg.DriveID, ""))
+	if err := hashRenameCandidates(ctx, plan.Changes, caps); err != nil {
+		return nil, err
+	}
+	plan.Changes = collapseTrackedRenames(cfg, plan.Changes, caps)
 	deletes := 0
-	for _, c := range plan.Changes {
-		if _, err := safeLocalPath(cfg.LocalDir, c.Path); err != nil {
-			plan.Blocked = err.Error()
-		}
-		if c.Action == "delete-local" || c.Action == "delete-remote" {
-			deletes++
-		}
-		if (c.Action == "upload" || c.Action == "conflict") && !caps.Upload {
-			plan.Blocked = "该网盘不支持所需的上传操作"
-		}
-		if (c.Action == "download" || c.Action == "conflict") && !caps.Download {
-			plan.Blocked = "该网盘不支持所需的下载操作"
-		}
-		if c.Action == "delete-remote" && !caps.RecycleBin && !caps.PermanentDelete {
-			plan.Blocked = "该网盘不支持同步删除"
-		}
-		if (c.Action == "upload" || c.Action == "conflict") && c.Local != nil && c.Remote != nil {
-			overwrite := false
-			for _, policy := range caps.UploadConflictPolicies {
-				if policy == driveutil.ConflictPolicyOverwrite {
-					overwrite = true
+	for i, c := range plan.Changes {
+		for _, name := range []string{c.Path, c.FromPath} {
+			if name != "" {
+				if _, err := safeLocalPath(cfg.LocalDir, name); err != nil {
+					plan.Blocked = err.Error()
 				}
 			}
-			if !overwrite {
-				plan.Blocked = "该网盘不支持覆盖同名文件，请使用独立目标目录"
-			}
 		}
-	}
-	// 重命名追踪：双向或推拉模式中，若同侧出现一删一增且远端支持重命名，
-	// 当仅在同一目录改名且大小+哈希完全匹配时合并为 rename 操作，免重复上传下载。
-	plan.Changes = collapseTrackedRenames(cfg, plan.Changes, caps)
-	deletes = 0
-	for _, c := range plan.Changes {
+		if c.Action == "conflict" {
+			plan.Changes[i].Resolutions = map[string]Resolution{}
+			for _, policy := range []string{"keep-both", "local", "remote"} {
+				plan.Changes[i].Resolutions[policy] = resolveChange(c, policy, caps)
+			}
+		} else if res := resolveChange(c, "", caps); res.Blocked != "" {
+			plan.Blocked = res.Blocked
+		}
 		if c.Action == "delete-local" || c.Action == "delete-remote" {
 			deletes++
 		}
@@ -240,10 +256,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, cfg Config, token string, choi
 		}
 	}
 	deleteCount := 0
-	for _, c := range plan.Changes {
-		if c.Action == "delete-local" || c.Action == "delete-remote" {
-			deleteCount++
-		}
+	for i, c := range plan.Changes {
 		if c.Action == "conflict" {
 			policy := choices[c.Path]
 			if policy == "" {
@@ -252,12 +265,21 @@ func (e *Engine) ExecutePlan(ctx context.Context, cfg Config, token string, choi
 			if policy == "" {
 				policy = "keep-both"
 			}
-			if policy != "local" && policy != "remote" && policy != "keep-both" {
+			res, ok := c.Resolutions[policy]
+			if !ok {
 				return fmt.Errorf("请选择冲突处理方式: %s", c.Path)
 			}
-			if policy == "local" && c.Local == nil || policy == "remote" && c.Remote == nil {
-				deleteCount++
+			if res.Blocked != "" {
+				return fmt.Errorf("%s: %s", c.Path, res.Blocked)
 			}
+			if (res.Action == "delete-local" || res.Action == "delete-remote") && token == "" {
+				return fmt.Errorf("冲突会删除已修改的文件，请手动预览并确认: %s", c.Path)
+			}
+			c.Action = res.Action
+			plan.Changes[i] = c
+		}
+		if c.Action == "delete-local" || c.Action == "delete-remote" {
+			deleteCount++
 		}
 	}
 	if deleteCount > 0 && !e.guardDelete(cfg.ID, deleteCount, plan.SnapshotTotal) {
@@ -281,61 +303,33 @@ func (e *Engine) ExecutePlan(ctx context.Context, cfg Config, token string, choi
 			return err
 		}
 		action := c.Action
-		if action == "conflict" {
-			policy := choices[c.Path]
-			if policy == "" {
-				policy = cfg.ConflictPolicy
+		if action == "keep-both" {
+			name := c.Path + ".remote-" + fmt.Sprint(time.Now().UnixNano())
+			if err := e.downloadEntry(ctx, cfg, *c.Remote, name, nil); err != nil {
+				return err
 			}
-			if policy == "" {
-				policy = "keep-both"
+			localPath, err := safeLocalPath(cfg.LocalDir, name)
+			if err != nil {
+				return err
 			}
-			switch policy {
-			case "local":
-				if c.Local != nil {
-					action = "upload"
-				} else {
-					action = "delete-remote"
-				}
-			case "remote":
-				if c.Remote != nil {
-					action = "download"
-				} else {
-					action = "delete-local"
-				}
-			case "keep-both":
-				if c.Local == nil {
-					action = "download"
-				} else if c.Remote == nil {
-					action = "upload"
-				} else {
-					name := c.Path + ".remote-" + fmt.Sprint(time.Now().UnixNano())
-					if err := e.downloadEntry(ctx, cfg, *c.Remote, name, nil); err != nil {
-						return err
-					}
-					localPath, err := safeLocalPath(cfg.LocalDir, name)
-					if err != nil {
-						return err
-					}
-					entry := *c.Remote
-					entry.RemoteName = name
-					entry.LocalPath = localPath
-					if info, err := os.Stat(localPath); err == nil {
-						entry.ModTime = info.ModTime().Unix()
-						entry.ModTimeNano = info.ModTime().UnixNano()
-					} else {
-						return err
-					}
-					if err := e.uploadPlanned(ctx, cfg, entry, nil); err != nil {
-						return err
-					}
-					expectedLocal[name] = entry
-					action = "upload"
-				}
+			entry := *c.Remote
+			entry.RemoteName = name
+			entry.LocalPath = localPath
+			if info, err := os.Stat(localPath); err == nil {
+				entry.ModTime = info.ModTime().Unix()
+				entry.ModTimeNano = info.ModTime().UnixNano()
+			} else {
+				return err
 			}
+			if err := e.uploadPlanned(ctx, cfg, &entry, nil); err != nil {
+				return err
+			}
+			expectedLocal[name] = entry
+			action = "upload"
 		}
 		switch action {
 		case "upload":
-			err = e.uploadPlanned(ctx, cfg, *c.Local, c.Remote)
+			err = e.uploadPlanned(ctx, cfg, c.Local, c.Remote)
 		case "download":
 			err = e.downloadEntry(ctx, cfg, *c.Remote, c.Path, c.Local)
 		case "rename-local":
@@ -380,23 +374,30 @@ func (e *Engine) ExecutePlan(ctx context.Context, cfg Config, token string, choi
 		}
 		for i := range remote {
 			remote[i].Scope = configScope(cfg)
-			if l, ok := expectedLocal[remote[i].RemoteName]; ok && l.Size == remote[i].Size {
+			if l, ok := expectedLocal[remote[i].RemoteName]; ok {
+				if l.Size != remote[i].Size || (l.RemoteID != "" && l.RemoteID != remote[i].RemoteID) || (l.Hash != "" && !strings.EqualFold(l.Hash, remote[i].Hash)) {
+					return fmt.Errorf("无法核对网盘文件: %s", remote[i].RemoteName)
+				}
+				delete(expectedLocal, remote[i].RemoteName)
 				remote[i].Paired = true
 				remote[i].LocalSize = l.Size
 				remote[i].LocalTime = l.ModTime
 				remote[i].LocalTimeNano = l.ModTimeNano
 				remote[i].RemoteSize = remote[i].Size
 				remote[i].RemoteTime = remote[i].ModTime
-			} else if old, ok := previous[remote[i].RemoteName]; ok && old.Paired && old.RemoteSize == remote[i].Size && old.RemoteTime == remote[i].ModTime && old.Hash == remote[i].Hash {
+			} else if old, ok := previous[remote[i].RemoteName]; ok && old.Paired && !remoteChanged(remote[i], old) {
 				remote[i] = old
 			}
+		}
+		if len(expectedLocal) > 0 {
+			return fmt.Errorf("无法在网盘确认 %d 项同步结果，请重新预览", len(expectedLocal))
 		}
 		return e.snapshots.SaveSyncSnapshot(cfg.ID, remote)
 	}
 	return nil
 }
 
-func (e *Engine) uploadPlanned(ctx context.Context, cfg Config, entry Entry, expectedRemote *Entry) error {
+func (e *Engine) uploadPlanned(ctx context.Context, cfg Config, entry *Entry, expectedRemote *Entry) error {
 	if err := drive.ValidateUploadItems(cfg.UserID, cfg.DriveID, []drive.UploadValidationItem{{Name: filepath.Base(entry.RemoteName), Size: entry.Size}}); err != nil {
 		return err
 	}
@@ -418,9 +419,15 @@ func (e *Engine) uploadPlanned(ctx context.Context, cfg Config, entry Entry, exp
 	if err := checkPlannedRemote(ctx, cfg, entry.RemoteName, expectedRemote); err != nil {
 		return err
 	}
-	if err := handler(ctx, &model.UploadingUI{UploadID: entry.LocalPath, Info: model.UploadInfo{LocalFilePath: entry.LocalPath, ParentFileID: parent, DriveID: cfg.DriveID, Name: filepath.Base(entry.RemoteName), Size: entry.Size, ConflictPolicy: driveutil.ConflictPolicyOverwrite}}); err != nil {
+	ui := &model.UploadingUI{UploadID: entry.LocalPath, Info: model.UploadInfo{LocalFilePath: entry.LocalPath, ParentFileID: parent, DriveID: cfg.DriveID, Name: filepath.Base(entry.RemoteName), Size: entry.Size, ConflictPolicy: driveutil.ConflictPolicyOverwrite}}
+	if err := handler(ctx, ui); err != nil {
 		return err
 	}
+	if strings.TrimSpace(ui.Upload.FileID) == "" {
+		return fmt.Errorf("上传回执缺少网盘文件 ID，请核对后重新预览")
+	}
+	entry.RemoteID = ui.Upload.FileID
+	entry.Hash = ""
 	after, err := os.Stat(entry.LocalPath)
 	if err != nil {
 		return err

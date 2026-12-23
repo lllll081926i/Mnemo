@@ -27,6 +27,7 @@ func (d *changingRemoteDriver) ListPaged(ctx context.Context, c drive.Context, i
 	return &drive.DirPage{Items: append([]model.File(nil), d.files...)}, nil
 }
 func (d *changingRemoteDriver) UploadOneFile(ctx context.Context, c drive.Context, u *model.UploadingUI) error {
+	u.Upload.FileID = u.Info.Name
 	d.uploaded = append(d.uploaded, u.Info.Name)
 	return nil
 }
@@ -57,7 +58,7 @@ func TestSyncRejectsRemoteDeletionAndNewFileRaces(t *testing.T) {
 			if deletion {
 				d.files = append(d.files, model.File{FileID: "b", Name: "b.txt", Size: 3, Time: 1})
 				for _, f := range d.files {
-					snap.entries = append(snap.entries, Entry{Scope: configScope(cfg), RemoteName: f.Name, Paired: true, LocalSize: 3, LocalTime: 1, RemoteSize: 3, RemoteTime: 1, Hash: ":"})
+					snap.entries = append(snap.entries, Entry{Scope: configScope(cfg), RemoteName: f.Name, RemoteID: f.FileID, Paired: true, LocalSize: 3, LocalTime: 1, RemoteSize: 3, RemoteTime: 1, Hash: ":"})
 				}
 			} else if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("local"), 0600); err != nil {
 				t.Fatal(err)
@@ -213,5 +214,45 @@ func TestPropagateLocalDeletesCannotEscapeRoot(t *testing.T) {
 	}
 	if _, statErr := os.Stat(outside); statErr != nil {
 		t.Fatalf("outside file was removed: %v", statErr)
+	}
+}
+
+func TestRenameFromRealLocalScan(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "new"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := scanLocalFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := []Change{{Path: "old", Action: "delete-remote", Remote: &Entry{Size: 3, Hash: "md5:900150983cd24fb0d6963f7d28e17f72"}}, {Path: "new", Action: "upload", Local: &local[0]}}
+	caps := drive.Capabilities{Rename: true}
+	if err := hashRenameCandidates(context.Background(), changes, caps); err != nil {
+		t.Fatal(err)
+	}
+	got := collapseTrackedRenames(Config{}, changes, caps)
+	if len(got) != 1 || got[0].Action != "rename-remote" {
+		t.Fatal(got)
+	}
+}
+func TestSyncSingleDirectionChangesAndCapabilities(t *testing.T) {
+	l := Entry{RemoteName: "a", ModTimeNano: 2}
+	r := Entry{RemoteName: "a", RemoteID: "id", Hash: "old"}
+	s := Entry{RemoteName: "a", RemoteID: "id", Hash: "old", LocalTimeNano: 1, Paired: true}
+	check := func(dir, action string) {
+		got := planChanges(Config{Direction: dir}, []Entry{l}, []Entry{r}, []Entry{s})
+		if len(got) != 1 || got[0].Action != action {
+			t.Fatalf("%s %+v", dir, got)
+		}
+	}
+	check("push", "upload")
+	l.ModTimeNano = 1
+	r.Hash = "new"
+	check("pull", "download")
+	c := Change{Action: "conflict", Local: &l, Remote: &r}
+	caps := drive.Capabilities{Download: true, Upload: true}
+	if resolveChange(c, "remote", caps).Blocked != "" || resolveChange(c, "local", caps).Blocked == "" {
+		t.Fatal("覆盖限制应只影响上传")
 	}
 }

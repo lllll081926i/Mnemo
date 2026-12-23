@@ -27,7 +27,9 @@ const previewPhase = ref('idle')
 const previewBusy = computed(() => previewPhase.value !== 'idle')
 const previewError = ref('')
 let previewRequest = 0
-const riskSummary = computed(() => summarizeSync(preview.value?.changes))
+const riskSummary = computed(() => summarizeSync(preview.value?.changes, conflictChoices.value, previewJob.value?.conflictPolicy))
+const blocked = computed(() => preview.value?.blocked || riskSummary.value.blocked ||
+  (riskSummary.value.deletes * 2 > preview.value?.snapshotTotal ? '删除数量超过快照的一半，请检查目录和冲突策略' : ''))
 function chooseConflict(path, strategy) { conflictChoices.value[path] = strategy }
 function closePreview() {
   if (previewPhase.value === 'running') return
@@ -56,12 +58,12 @@ async function showPreview(job) {
   }
 }
 async function executePreview() {
-  if (!preview.value || previewBusy.value || preview.value.blocked) return
+  if (!preview.value || previewBusy.value || blocked.value) return
   if (riskSummary.value.deletes > 0) {
-    const token = preview.value.token
+    const token = preview.value.token, choices = JSON.stringify(conflictChoices.value)
     confirmDialog.value = { title: '确认同步删除', danger: true, message: `即将删除本地 ${riskSummary.value['delete-local']} 项、网盘 ${riskSummary.value['delete-remote']} 项（删除后可能无法找回）。是否继续？`, onOk: async () => {
       confirmDialog.value = null
-      if (preview.value?.token !== token) { emit('toast', '同步预览已变化，请重新确认', 'warn'); return }
+      if (preview.value?.token !== token || JSON.stringify(conflictChoices.value) !== choices) { emit('toast', '同步预览已变化，请重新确认', 'warn'); return }
       await runPreview()
     } }
     return
@@ -69,7 +71,7 @@ async function executePreview() {
   return runPreview()
 }
 async function runPreview() {
-  if (!preview.value || !previewJob.value || previewBusy.value || preview.value.blocked) return
+  if (!preview.value || !previewJob.value || previewBusy.value || blocked.value) return
   const job = previewJob.value, plan = preview.value
   previewPhase.value = 'running'
   try {
@@ -129,7 +131,7 @@ async function loadJobs(seq) {
   try {
     const list = await ListSyncConfigs()
     if (seq !== refreshSeq) return
-    jobs.value = list || []
+    jobs.value = (list || []).map(job => ({ ...job, enabled: !!job.enabled && job.intervalMin > 0 }))
     jobsLoaded.value = true
   } catch (error) {
     if (seq === refreshSeq) {
@@ -244,7 +246,7 @@ async function save() {
       remote_dir: form.value.remote_dir || 'root',
       remote_name: form.value.remote_name || '',
        direction: form.value.direction,
-       enabled: editingId.value ? (jobs.value.find((j) => j.id === editingId.value) || {}).enabled !== false : true,
+       enabled: form.value.intervalMin >= 1 && (jobs.value.find(j => j.id === editingId.value && j.intervalMin > 0)?.enabled ?? true),
        intervalMin: Math.max(0, Math.floor(Number(form.value.intervalMin) || 0)),
        deletePropagation: !!form.value.deletePropagation,
        conflictPolicy: form.value.conflictPolicy,
@@ -258,6 +260,11 @@ async function save() {
 
 async function toggle(job) {
   if (running.value.has(job.id) || toggling.value.has(job.id)) return
+  if (!(job.intervalMin > 0)) {
+    openEdit(job)
+    emit('toast', '请设置至少 1 分钟的间隔，保存后启用自动同步', 'info')
+    return
+  }
   toggling.value = new Set([...toggling.value, job.id])
   const next = { ...job, enabled: !job.enabled }
   try {
@@ -395,12 +402,12 @@ onBeforeUnmount(deactivateView)
       <p v-if="previewError" role="alert">{{ previewError }}</p>
       <template v-if="preview">
         <p class="hint">上传 {{ riskSummary.upload }} · 下载 {{ riskSummary.download }} · 冲突 {{ riskSummary.conflict }} · 删除本地 {{ riskSummary['delete-local'] }} · 删除网盘 {{ riskSummary['delete-remote'] }}</p>
-        <p v-if="riskSummary.deletes" role="alert">本次同步包含删除操作。网盘或本地删除可能无法恢复，请确认。</p><p v-else class="hint">本次计划无删除操作；冲突文件按预设策略处理。</p>
-        <p v-if="preview.blocked" role="alert">{{ preview.blocked }}</p>
+        <p v-if="riskSummary.deletes" role="alert">本次同步包含删除操作。网盘或本地删除可能无法恢复，请确认。</p><p v-else class="hint">按当前选择执行时不会删除文件。</p>
+        <p v-if="blocked" role="alert">{{ blocked }}</p>
       </template>
       <SyncPreviewChanges v-if="preview" :key="preview.token" :changes="preview.changes" :choices="conflictChoices" :policy="previewJob.conflictPolicy" :busy="previewBusy" @choose="chooseConflict" />
       <p class="hint">执行前会重新比对文件状态。为保障数据安全，若单次删除文件超过 50% 将自动终止同步。</p>
-      <template #actions><button class="btn" :aria-disabled="previewBusy" @click="showPreview(previewJob)">{{ previewError ? '重试预览' : '刷新' }}</button><button class="btn primary" :disabled="previewBusy || !preview || !!preview.blocked" @click="executePreview">执行</button></template>
+      <template #actions><button class="btn" :aria-disabled="previewBusy" @click="showPreview(previewJob)">{{ previewError ? '重试预览' : '刷新' }}</button><button class="btn primary" :disabled="previewBusy || !preview || !!blocked" @click="executePreview">执行</button></template>
     </Modal>
     <header class="syncpage-head">
       <div class="syncpage-title">
@@ -428,7 +435,8 @@ onBeforeUnmount(deactivateView)
     </div>
 
     <div v-else class="syncpage-list content-reveal">
-      <div v-for="job in jobs" :key="job.id" class="sync-task" :class="{ disabled: !job.enabled }">
+      <p v-if="jobsError" role="alert">读取失败，当前显示上次加载的任务。{{ jobsError }} <button class="btn sm" @click="refresh">重试</button></p>
+      <div v-for="job in jobs" :key="job.id" class="sync-task">
         <div class="sync-task-main">
           <div class="sync-task-name">
             <strong>{{ job.name }}</strong>
@@ -441,7 +449,7 @@ onBeforeUnmount(deactivateView)
             <span class="sync-path account-inline" :title="job.remote_name || job.remote_dir"><img v-if="accountOf(job)" :src="providerIconUrl(providerMetaOf(accountOf(job), providers))" alt="" />{{ accountOf(job) ? accountName(accountOf(job)) + ' / ' : '' }}{{ job.remote_name || (job.remote_dir === 'root' ? '根目录' : job.remote_dir) }}</span>
           </div>
           <div class="sync-task-meta">
-            <span>{{ job.intervalMin > 0 ? `每 ${job.intervalMin} 分钟自动同步` : '手动触发' }}</span>
+            <span>{{ job.enabled ? `每 ${job.intervalMin} 分钟自动同步` : job.intervalMin > 0 ? '自动同步已暂停' : '手动触发' }}</span>
             <span>· 冲突：{{ job.conflictPolicy === 'remote' ? '云端优先' : job.conflictPolicy === 'local' ? '本地优先' : '保留双方副本' }}</span>
             <span v-if="job.deletePropagation">· 同步删除已启用</span>
             <span v-if="runStates[job.id]?.updatedAt">· 上次：{{ new Date(runStates[job.id].updatedAt * 1000).toLocaleString() }}</span>
@@ -497,7 +505,7 @@ onBeforeUnmount(deactivateView)
         <label>自动同步间隔（分钟，填 0 则仅手动同步）</label>
         <input class="input" type="number" min="0" step="1" v-model.number="form.intervalMin" placeholder="0" />
       </div>
-      <div class="field"><label>文件冲突策略</label><UiSelect v-model="form.conflictPolicy" :options="[{value:'keep-both',label:'保留两份'},{value:'local',label:'使用本地文件'},{value:'remote',label:'使用网盘文件'}]" /><span class="hint">自动同步时生效；手动预览时也可单独调整</span></div>
+      <div class="field"><label>文件冲突策略</label><UiSelect v-model="form.conflictPolicy" :options="[{value:'keep-both',label:'保留两份'},{value:'local',label:'使用本地文件'},{value:'remote',label:'使用网盘文件'}]" /><span class="hint">若冲突会删除已修改的副本，自动同步会暂停并要求手动确认</span></div>
       <div class="field switch-row">
         <label>同步删除</label>
         <button type="button" class="switch" :class="{ on: form.deletePropagation }" role="switch" aria-label="同步删除" :aria-checked="form.deletePropagation" @click="form.deletePropagation = !form.deletePropagation"></button>
