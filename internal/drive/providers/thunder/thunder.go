@@ -21,6 +21,7 @@ func init() {
 			"trashView": true, "trashRestore": true, "permanentDelete": true,
 			"createShare": true, "shareExpiration": true, "combinedShare": true,
 			"shareHistory": true, "manageCreatedShares": true, "cancelCreatedShares": true,
+			"importShare": true,
 		}, func(caps *drive.Capabilities) {
 			caps.SetUploadMode(drive.UploadModeQueue)
 			caps.UploadConflictPolicies = []string{"rename", "skip", "refuse"}
