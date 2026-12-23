@@ -33,7 +33,7 @@ func TestAllProvidersRegistered(t *testing.T) {
 }
 
 func TestShareCapabilitiesMatchImplementedAdapters(t *testing.T) {
-	creation := map[string]bool{"pikpak": true, "aliopen": true, "pan123": true, "pan139": true, "pan189": true, "guangya": true, "onedrive": true, "dropbox": true, "lanzou": true, "s3": true, "thunder": true}
+	creation := map[string]bool{"ilanzou": true, "pikpak": true, "aliopen": true, "pan123": true, "pan139": true, "pan189": true, "guangya": true, "onedrive": true, "dropbox": true, "lanzou": true, "s3": true, "thunder": true}
 	for _, registration := range drive.All() {
 		adapter := registration.Factory()
 		_, imports := adapter.(drive.ShareImportDriver)
@@ -89,5 +89,22 @@ func TestOfflineCapabilitiesMatchCompleteAdapters(testContext *testing.T) {
 				testContext.Errorf("门面的云离线开关与完整实现不一致")
 			}
 		})
+	}
+}
+
+func TestFileCapabilityAdapters(t *testing.T) {
+	for _, p := range drive.All() {
+		d := p.Factory()
+		_, version := d.(drive.VersionDriver)
+		_, export := d.(drive.ExportDriver)
+		_, thumbnail := d.(drive.ThumbnailDriver)
+		if thumbnail != (p.ID == "dropbox") {
+			t.Errorf("%s 缩略图适配器登记错误", p.ID)
+		}
+		for _, caps := range []drive.Capabilities{p.Caps, d.Capabilities(), drive.RegistryCaps(p.ID)} {
+			if caps.Versions != version || caps.Export != export {
+				t.Errorf("%s 版本历史或导出能力不匹配", p.ID)
+			}
+		}
 	}
 }

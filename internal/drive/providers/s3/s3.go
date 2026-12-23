@@ -47,6 +47,7 @@ func init() {
 			"createShare":     true,
 			"shareExpiration": true,
 			"permanentDelete": true,
+			"versions":        true,
 			"recycleBin":      false,
 			"trashView":       false,
 		}, func(c *drive.Capabilities) {
@@ -66,6 +67,16 @@ func (d *Driver) ID() string                       { return providerID }
 func (d *Driver) Meta() drive.Meta                 { return drive.GetMeta(providerID) }
 func (d *Driver) Capabilities() drive.Capabilities { return drive.RegistryCaps(providerID) }
 func (d *Driver) RootID() string                   { return "/" }
+
+func (d *Driver) RefreshAccount(ctx context.Context, _ drive.Context, token *model.TokenInfo) (*model.TokenInfo, error) {
+	if token == nil {
+		return nil, errors.New("S3 连接配置为空")
+	}
+	if err := d.ValidateConnection(ctx, token.Conn); err != nil {
+		return nil, err
+	}
+	return token, nil
+}
 
 func (d *Driver) ValidateConnection(ctx context.Context, cfg *model.ConnConfig) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)

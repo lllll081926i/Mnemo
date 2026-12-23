@@ -281,3 +281,20 @@ func TestTemporaryS3ShareDoesNotAdvertiseHistory(t *testing.T) {
 		t.Fatal("temporary presigned URLs must not be advertised as persistent share history")
 	}
 }
+
+func TestRefreshAccountPerformsReadOnlyCheck(t *testing.T) {
+	transport := &countingRoundTripper{}
+	previous := TransportOverride
+	TransportOverride = transport
+	defer func() { TransportOverride = previous }()
+
+	cfg := testS3Config()
+	cfg.BasePath = ""
+	if _, err := (&Driver{}).RefreshAccount(context.Background(), drive.Context{}, &model.TokenInfo{Conn: cfg}); err != nil {
+		t.Fatalf("ValidateConnection: %v", err)
+	}
+	methods := transport.snapshot()
+	if len(methods) != 1 || methods[0] != http.MethodHead {
+		t.Fatalf("login validation methods = %#v, want one HEAD request", methods)
+	}
+}

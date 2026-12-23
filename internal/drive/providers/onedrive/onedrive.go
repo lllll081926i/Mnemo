@@ -33,6 +33,7 @@ func init() {
 			"cancelCreatedShares": true,
 			// Graph DELETE moves an item to the recycle bin. This provider does
 			// not expose a permanent-delete endpoint through the current API.
+			"versions":        true,
 			"recycleBin":      true,
 			"permanentDelete": false,
 			"webEdit":         true,

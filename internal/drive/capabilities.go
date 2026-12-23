@@ -6,6 +6,8 @@ package drive
 type Capabilities struct {
 	Provider string `json:"provider"`
 
+	Versions       bool `json:"versions"`
+	Export         bool `json:"export"`
 	MountedStorage bool `json:"mountedStorage"`
 
 	Download          bool   `json:"download"`
@@ -134,6 +136,10 @@ func NewCapabilities(provider string, overrides map[string]bool, extra func(*Cap
 	merge(std)
 	for k, v := range overrides {
 		switch k {
+		case "versions":
+			caps.Versions = v
+		case "export":
+			caps.Export = v
 		case "mountedStorage":
 			caps.MountedStorage = v
 		case "download":

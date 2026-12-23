@@ -1648,6 +1648,17 @@ function onSelectionPick(action) {
   else if (action === 'invert') invertSel()
 }
 
+const FileVersions = defineAsyncComponent(() => import('../components/FileVersions.vue'))
+function versionMenu(items) {
+  if (!caps.value.versions || mode.value === 'trash' || items.length !== 1 || items[0]?.isDir || !items[0]?.file_id) return null
+  return { icon: 'clock', label: '历史版本', action: 'versions' }
+}
+function showVersions(items) {
+  if (!versionMenu(items)) return
+  modalFile.value = items[0]
+  modal.value = 'versions'
+}
+
 function supportsCopy(items) {
   return caps.value.copy && !items.some(file => file.copy_blocked || (items.length > 1 && file.copy_single_only))
 }
@@ -1680,6 +1691,7 @@ async function exportDocument() {
   } finally { modalBusy.value = false }
 }
 const selectedMoreItems = computed(() => [
+  versionMenu(selected.value),
   props.dual && caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
   props.dual && caps.value.rename && { icon: 'pencil', label: '重命名', action: 'rename' },
   props.dual && { icon: 'star', label: allSelectedFav.value ? '移出收藏' : '加入收藏', action: 'favorite' },
@@ -1694,6 +1706,7 @@ const selectedMoreItems = computed(() => [
 ].filter(Boolean))
 const getSelectedMoreItems = () => selectedMoreItems.value
 function onSelectedMorePick(action) {
+  if (action === 'versions') return showVersions(selected.value)
   if (action === 'share') openShareModal()
   else if (action === 'rename') openRenameSelected()
   else if (action === 'migrate') openMigrateSelected()
@@ -1892,6 +1905,7 @@ function onCtx(e, file) {
   }
   const list = [
     files.length > 1 && { header: `已选 ${files.length} 项` },
+    versionMenu(files),
     files.length === 1 && exportable(file) ? { icon: 'download', label: '导出为…', action: 'export' } : caps.value.download && { icon: 'download', label: '下载', action: 'download' },
     caps.value.download && targets(file).some(item => item.isDir) && { icon: 'download', label: '下载（跳过同名文件夹）', action: 'download-skip' },
     caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
@@ -1927,6 +1941,7 @@ function onMenuSelect(action) {
       if (treeSelected.value === file.file_id || dirId.value === file.file_id) load(file.file_id)
       break
     }
+    case 'versions': showVersions(list); break
     case 'export': openExport(file); break
     case 'download': doDownload(list); break
     case 'download-skip': doDownload(list, true); break
@@ -3439,6 +3454,7 @@ onBeforeUnmount(() => {
     />
 
     <!-- 属性 -->
+    <FileVersions v-if="modal === 'versions'" :user="uid" :drive="did" :file="modalFile" @close="modal = null" @toast="(message, type) => emit('toast', message, type)" />
     <Modal v-if="modal === 'detail'" title="属性" @close="modal = null">
       <div class="kv-row"><span class="kv-label">名称</span><span style="user-select:text">{{ modalFile.name }}</span></div>
       <div class="kv-row"><span class="kv-label">类型</span><span>{{ modalFile.isDir ? '文件夹' : (modalFile.category || extOf(modalFile.name) || '文件') }}</span></div>
