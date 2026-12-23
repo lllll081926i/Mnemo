@@ -95,6 +95,7 @@ func init() {
 		Login: drive.LoginConfig{Notice: "账号和密码发送至 123 云盘。下载与写入限制以账号套餐和平台响应为准。", Fields: []drive.LoginField{
 			{Key: "username", Purpose: "account", Type: "text", Label: "手机号/邮箱", Required: true, Hint: "123 云盘账号"},
 			{Key: "password", Purpose: "password", Type: "password", Label: "密码", Required: true},
+			{Key: "open_access_token", Purpose: "token", Type: "password", Label: "开放平台访问令牌（可选）", Hint: "仅复制单个文件需要。填写同一账号的 Access Token，需有效开发者权益。令牌仅发送至 123 云盘开放平台。"},
 		}},
 		Factory: func() drive.Driver { return &Driver{} },
 	})
@@ -429,6 +430,15 @@ func authLogin(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, er
 	}
 	data := parseMap(resp.Data)
 	uid := firstString(data, "Uid", "uid")
+	openToken := strings.TrimSpace(req.Config["open_access_token"])
+	credentials := map[string]string{"username": username, "password": password}
+	if openToken != "" {
+		expires, err := verifyOpenAccount(ctx, openToken, uid)
+		if err != nil {
+			return nil, err
+		}
+		credentials["developer_end"] = expires.Format(time.RFC3339)
+	}
 	if uid == "" {
 		uid = username
 	}
@@ -443,21 +453,22 @@ func authLogin(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, er
 		free = 0
 	}
 	tok := &model.TokenInfo{
-		TokenFrom:         providerID,
-		AccessToken:       token,
-		RefreshToken:      mustJSON(map[string]string{"username": username, "password": password}),
-		TokenType:         "Bearer",
-		UserID:            model.BuildUserID(providerID, uid),
-		UserName:          name,
-		NickName:          name,
-		Name:              name,
-		Avatar:            firstString(data, "HeadImage", "headImage"),
-		DefaultDriveID:    model.BuildDriveID(providerID, uid),
-		ProviderAccountID: uid,
-		ProviderRootID:    "0",
-		UsedSize:          used,
-		TotalSize:         total,
-		FreeSize:          free,
+		TokenFrom:          providerID,
+		AccessToken:        token,
+		RefreshToken:       mustJSON(credentials),
+		OpenAPIAccessToken: openToken,
+		TokenType:          "Bearer",
+		UserID:             model.BuildUserID(providerID, uid),
+		UserName:           name,
+		NickName:           name,
+		Name:               name,
+		Avatar:             firstString(data, "HeadImage", "headImage"),
+		DefaultDriveID:     model.BuildDriveID(providerID, uid),
+		ProviderAccountID:  uid,
+		ProviderRootID:     "0",
+		UsedSize:           used,
+		TotalSize:          total,
+		FreeSize:           free,
 	}
 	return tok, nil
 }
@@ -849,6 +860,8 @@ func mapFile(item pan123File, driveID, parentID string) model.File {
 		timeUnix = time.Now().Unix()
 	}
 	f := driveutil.NewFile(driveID, item.FileID, parentOf(parentID), name, isDir, item.Size, timeUnix)
+	f.CopySingleOnly = true
+	f.CopyBlocked = item.Type != 0
 	if isDir {
 		f.Category = "folder"
 		f.Icon = "iconfile-folder"
@@ -1518,11 +1531,6 @@ func (d *Driver) Move(ctx context.Context, c drive.Context, refs []drive.FileRef
 		}, nil)
 		return err
 	})
-}
-
-// Copy: AList 123 web 不支持服务端复制（legacy copy 直接返回空数组）。
-func (d *Driver) Copy(ctx context.Context, c drive.Context, refs []drive.FileRef, toParentID, _ string) ([]string, error) {
-	return []string{}, nil
 }
 
 // ---- share (legacy share.ts) ----
