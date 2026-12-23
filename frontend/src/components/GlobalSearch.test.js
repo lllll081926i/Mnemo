@@ -33,6 +33,11 @@ describe('全盘搜索', () => {
     expect(wrapper.vm.keyword).toBe('设计资料')
     expect(searchCache).toHaveBeenCalledWith('设计资料')
     expect(api.search).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('未在线查询（1 个账号）')
+    api.search.mockResolvedValueOnce([])
+    document.querySelector('.global-search-status button').click()
+    await flushPromises()
+    expect(api.search).toHaveBeenCalledWith(account.user_id, account.drive_id, '设计资料', expect.any(String))
   })
   it('在线结果不截断，键盘可以直接跳到未渲染的末条结果', async () => {
     vi.stubGlobal('go', { app: { App: { SearchCachedFiles: vi.fn().mockResolvedValue([]) } } })

@@ -92,6 +92,8 @@ const defaults = {
 
 const settings = ref({ ...defaults })
 const loaded = ref(false)
+const saveError = ref('')
+let lastSavedSettings = null
 const loadError = ref('')
 const loadingSettings = ref(false)
 const saving = ref(false)
@@ -208,7 +210,8 @@ async function loadSettings() {
     }
 
     savedDownloadDir = requestedDownloadDir = settings.value.downloadDir || ''
-		settings.value.logLevel = settings.value.logLevel || 'info'
+    settings.value.logLevel = settings.value.logLevel || 'info'
+    lastSavedSettings = { ...settings.value }
     logPath.value = ''
     loaded.value = true
     void Promise.resolve().then(() => GetLogPath()).then(path => {
@@ -297,7 +300,8 @@ async function save(silent) {
   const directory = requestedDownloadDir
   const directoryChanged = directory !== savedDownloadDir
   try {
-    const s = { ...settings.value, downloadDir: directory }
+    const submitted = { ...settings.value, downloadDir: directory }
+    const s = { ...submitted }
     s.maxConcurrentDownloads = Math.min(8, Math.max(1, Math.trunc(Number(s.maxConcurrentDownloads) || 1)))
     settings.value.maxConcurrentDownloads = s.maxConcurrentDownloads
     s.maxDownloadConnections = Math.min(16, Math.max(1, Math.trunc(Number(s.maxDownloadConnections) || 8)))
@@ -305,6 +309,8 @@ async function save(silent) {
     s.maxDownloadSpeed = Math.round(Math.max(0, Number(s.maxDownloadSpeed) || 0) * 1024)
     s.maxUploadSpeed = Math.round(Math.max(0, Number(s.maxUploadSpeed) || 0) * 1024)
     await SaveSettings(s)
+    lastSavedSettings = { ...submitted, maxDownloadConnections: s.maxDownloadConnections, maxConcurrentDownloads: s.maxConcurrentDownloads }
+    if (!pendingSave) saveError.value = ''
     savedDownloadDir = directory
     if (directoryChanged || downloadDirError.value) void refreshDownloadDirectory(directory.trim() ? directory : undefined)
     if (!silent) emit('toast', '设置已保存', 'success')
@@ -314,7 +320,11 @@ async function save(silent) {
       requestedDownloadDir = savedDownloadDir
       const activeDirectory = effectiveDownloadDir.value || savedDownloadDir || '系统默认下载目录'
       downloadDirSaveError.value = `保存下载目录失败：${String(e?.message || e)}。仍使用：${activeDirectory}`
-    } else emit('toast', '保存失败: ' + String(e), 'error')
+    }
+    if (!pendingSave) {
+      const changed = Object.keys(settings.value).some(key => key !== 'downloadDir' && settings.value[key] !== lastSavedSettings?.[key])
+      saveError.value = changed ? `设置未保存：${String(e?.message || e)}` : ''
+    }
     return false
   } finally {
     saving.value = false
@@ -455,6 +465,10 @@ async function exportLogs() {
         <span>{{ loadError }}</span>
         <button class="btn" @click="loadSettings">重试</button>
       </div>
+      <div v-if="saveError" role="alert" class="settings-save-error">
+        <span>{{ saveError }}</span>
+        <button class="btn sm" :disabled="saving" @click="save(false)">重试保存</button>
+      </div>
       <div v-if="loadingSettings" role="status">正在加载设置…</div>
       <div v-show="loaded" class="settings-column content-reveal">
         <header class="settings-intro">
@@ -468,7 +482,7 @@ async function exportLogs() {
             <div class="sg-row">
               <div class="sg-text"><span class="sg-label">界面风格</span><span class="sg-desc">两种风格均支持浅色与深色</span></div>
               <div class="sg-control theme-style-options">
-                <button v-for="style in [{ value: 'paper', label: '静谧纸感' }, { value: 'mono', label: '极简黑白' }]" :key="style.value" type="button" class="theme-style-card" :data-style="style.value" :class="{ active: prefs.themeStyle === style.value }" :aria-pressed="prefs.themeStyle === style.value" @click="onPref('themeStyle', style.value)"><span class="theme-style-swatch"><i></i><i></i><i></i></span><span>{{ style.label }}</span><UiIcon v-if="prefs.themeStyle === style.value" name="check" :size="14" /></button>
+                <button v-for="style in [{ value: 'paper', label: '静谧纸感' }, { value: 'mono', label: '极简黑白' }]" :key="style.value" type="button" class="theme-style-card" :data-style="style.value" :class="{ active: prefs.themeStyle === style.value }" :aria-pressed="prefs.themeStyle === style.value" @click="onPref('themeStyle', style.value)"><span class="theme-style-swatch" :data-preview="style.value" aria-hidden="true"><i></i><i></i><i></i></span><span>{{ style.label }}</span><UiIcon v-if="prefs.themeStyle === style.value" name="check" :size="14" /></button>
               </div>
             </div>
             <div class="sg-row">
@@ -526,10 +540,11 @@ async function exportLogs() {
 
             <div class="sg-row">
               <div class="sg-text">
-                <span class="sg-label">最小化到托盘</span>
+                <span class="sg-label">关闭窗口时隐藏到托盘</span>
+                <span class="sg-desc">可从托盘菜单退出应用。系统托盘不可用时，关闭窗口将退出应用。</span>
               </div>
               <div class="sg-control">
-                <button type="button" class="switch" role="switch" aria-label="最小化到托盘" :aria-checked="settings.closeToTray !== false" :class="{ on: settings.closeToTray !== false }" @click="toggle('closeToTray')"></button>
+                <button type="button" class="switch" role="switch" aria-label="关闭窗口时隐藏到托盘" :aria-checked="settings.closeToTray !== false" :class="{ on: settings.closeToTray !== false }" @click="toggle('closeToTray')"></button>
               </div>
             </div>
 
@@ -929,12 +944,14 @@ async function exportLogs() {
 .theme-style-options { flex-wrap: wrap; }
 .theme-style-card { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 8px 12px; border: 1px solid var(--control-border); border-radius: var(--radius-md); background: var(--control-bg); color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer; transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease); }
 .theme-style-card.active { border-color: var(--border-focus); color: var(--text-primary); background: var(--bg-active); }
-.theme-style-swatch { display: flex; width: 35px; height: 27px; border: 1px solid #0002; border-radius: 4px; overflow: hidden; background: #faf9f5; }
-.theme-style-swatch i { display: block; width: 10px; height: 100%; background: #f3f1ec; border-right: 1px solid #e3e0d8; }
-.theme-style-swatch i:nth-child(2) { width: 5px; background: #262522; height: 15px; margin: 5px; }
-.theme-style-swatch i:nth-child(3) { display: none; }
-[data-style="mono"] .theme-style-swatch { background: #fff; }
-[data-style="mono"] .theme-style-swatch i:first-child { background: #f4f4f5; border-color: #e4e4e7; }
+.settings-save-error { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 20px; background: var(--bg-elevated); color: var(--color-error); border-bottom: 1px solid var(--border-light); overflow-wrap: anywhere; }
+.settings-save-error button { flex: none; }
+.theme-style-swatch { display: grid; grid-template-columns: 11px 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 46px; height: 30px; border: 1px solid var(--border-light); border-radius: 4px; overflow: hidden; background: var(--bg-base); }
+.theme-style-swatch i:first-child { grid-row: span 2; background: var(--bg-sidebar); border-right: 1px solid var(--border-light); }
+.theme-style-swatch i:not(:first-child) { display: flex; align-items: center; gap: 3px; padding: 2px; background: var(--bg-surface); }
+.theme-style-swatch i:last-child { background: var(--bg-active); }
+.theme-style-swatch i:not(:first-child)::before { content: ''; width: 6px; height: 5px; border-radius: 1px; background: var(--ft-folder); }
+.theme-style-swatch i:not(:first-child)::after { content: ''; width: 14px; height: 2px; background: var(--text-secondary); }
 .theme-cards {
   display: flex;
   gap: 8px;

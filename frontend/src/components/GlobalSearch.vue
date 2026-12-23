@@ -23,6 +23,8 @@ function highlightParts(name) {
 const matchesSubmission = computed(() => keyword.value.trim() === submittedQuery.value && remote.value === submittedRemote.value)
 const submitDisabled = computed(() => !keyword.value.trim() || (busy.value && matchesSubmission.value))
 const accountStates = ref([])
+const canSearchOnline = computed(() => props.accounts.some(account => capsOf(account, props.providers).search))
+const cacheMiss = computed(() => submittedQuery.value && !submittedRemote.value && !busy.value && !stopped.value && !errors.value.length && !results.value.length && keyword.value.trim() === submittedQuery.value)
 const activeRequests = new Map()
 const cancelledSearch = Symbol('cancelled-search')
 const timedOutSearch = Symbol('timed-out-search')
@@ -131,7 +133,7 @@ async function run() {
   }
   try {
     if (online) {
-      accountStates.value = props.accounts.map(acc => ({ userId: acc.user_id, driveId: acc.drive_id, name: accountName(acc), status: capsOf(acc, props.providers).search ? '等待查询' : '不支持在线搜索，仅缓存结果' }))
+      accountStates.value = props.accounts.map(acc => ({ userId: acc.user_id, driveId: acc.drive_id, name: accountName(acc), reason: acc.capability_states?.search?.reason, status: capsOf(acc, props.providers).search ? '等待查询' : '不支持在线搜索，仅缓存结果' }))
       onlineAccounts = props.accounts.filter(acc => capsOf(acc, props.providers).search)
     }
     await Promise.all([cachedTask, worker(), worker()])
@@ -264,10 +266,20 @@ onBeforeUnmount(() => resultsObserver?.disconnect())
         <div v-if="busy" class="global-search-status" role="status"><span class="spin" aria-hidden="true"></span><span>正在搜索「{{ submittedQuery }}」…</span><button class="tbtn" type="button" @click="stop">停止</button></div>
         <div v-else-if="submittedQuery && !matchesSubmission" class="global-search-status">当前显示「{{ submittedQuery }}」的{{ submittedRemote ? '缓存和在线' : '缓存' }}结果</div>
         <div v-for="error in errors" :key="error" class="global-search-error" role="alert"><UiIcon name="warning" :size="14" /><span>{{ error }}</span></div>
+        <div v-if="cacheMiss" class="global-search-status">
+          <span>本机缓存未命中，尚未查询网盘。</span>
+          <button v-if="canSearchOnline" type="button" class="btn primary" @click="remote = true; run()">继续在线搜索</button>
+        </div>
+        <details v-if="cacheMiss && accounts.length" class="global-search-accounts">
+          <summary>未在线查询（{{ accounts.length }} 个账号）</summary>
+          <div class="global-search-account-list">
+            <div v-for="account in accounts" :key="accountKey(account.user_id, account.drive_id)" class="global-search-status">{{ accountName(account) }} · {{ capsOf(account, providers).search ? (account.capability_states?.search?.reason || '可在线查询') : '不支持在线搜索' }}</div>
+          </div>
+        </details>
         <details v-if="accountStates.length" class="global-search-accounts">
           <summary>网盘查询状态（{{ accountStates.length }} 个账号）</summary>
           <div class="global-search-account-list">
-            <div v-for="state in accountStates" :key="accountKey(state.userId, state.driveId)" class="global-search-status">{{ state.name }}：{{ state.status }}</div>
+            <div v-for="state in accountStates" :key="accountKey(state.userId, state.driveId)" class="global-search-status">{{ state.name }}：{{ state.status }}{{ state.reason ? ' · ' + state.reason : '' }}</div>
           </div>
         </details>
         <div v-if="ordered.length" class="global-search-count">{{ ordered.length.toLocaleString() }} 项结果</div>
@@ -278,7 +290,7 @@ onBeforeUnmount(() => resultsObserver?.disconnect())
               <span><strong><template v-for="(p, pi) in highlightParts(result.file.name)" :key="pi"><mark v-if="p.hit" class="hl">{{ p.text }}</mark><template v-else>{{ p.text }}</template></template></strong><small :title="result.parentId">{{ accountDisplay.get(accountKey(result.userId, result.driveId)).name }} · {{ result.source }} · {{ new Date(result.updatedAt*1000).toLocaleString() }}</small></span><UiIcon name="chevron-right" :size="14" />
             </button>
           </div>
-          <div v-if="!busy && !ordered.length && !errors.length" class="workspace-empty-state global-search-empty">
+          <div v-if="!busy && !ordered.length && !errors.length && !cacheMiss" class="workspace-empty-state global-search-empty">
             <UiIcon name="search" :size="22" />
             <span>{{ stopped ? '搜索已停止，可重新搜索' : submittedQuery ? '没有匹配的文件' : '输入关键词搜索文件' }}</span>
           </div>

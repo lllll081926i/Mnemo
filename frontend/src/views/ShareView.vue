@@ -15,7 +15,7 @@ const props = defineProps({
   accounts: { type: Array, default: () => [] },
   providers: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['toast', 'navigate'])
+const emit = defineEmits(['toast', 'navigate', 'add-import-account'])
 const importedLocation = ref(null)
 const lastImportReceipt = ref(null)
 
@@ -117,6 +117,12 @@ watch(importAccounts, (list) => {
     importTargetId.value = list[0]?.user_id || ''
   }
 }, { immediate: true })
+
+function addImportAccount() {
+  const supported = props.providers.filter(provider => (provider.Capabilities || provider.capabilities)?.importShare)
+  const match = supported.find(provider => provider.ID === detectedShare.value.provider)
+  emit('add-import-account', match?.ID || supported[0]?.ID || '')
+}
 
 function openImport() {
   if (importOpen.value) return
@@ -647,7 +653,7 @@ onBeforeUnmount(deactivateView)
     <div v-if="!accounts.some(a => capsOf(a, providers).importShare)" class="workspace-empty-state">
       <UiIcon name="cloud" :size="32" />
       <strong>请先添加支持分享导入的网盘账号</strong>
-      <p>请先在左侧登录支持该网盘的账号，再粘贴分享链接。</p>
+      <p>登录后可在这里继续导入分享。</p>
     </div>
     <div v-else-if="importStep === 'form'" key="form" class="content-reveal">
       <div class="field">
@@ -696,7 +702,8 @@ onBeforeUnmount(deactivateView)
 
     <template #actions>
       <button class="btn" :disabled="importPhase === 'saving'" @click="closeImport">取消</button>
-      <template v-if="importStep === 'form'">
+      <button v-if="importStep === 'form' && !importAccounts.length" class="btn primary" @click="addImportAccount">添加支持导入的账号</button>
+      <template v-else-if="importStep === 'form'">
         <button class="btn primary" :disabled="!detectedShare.url || !importTarget" :aria-disabled="importBusy" :aria-busy="importPhase === 'parsing'" @click="parseImport">
           <span v-if="importPhase === 'parsing'" class="spin spin-on-primary"></span>{{ importPhase === 'parsing' ? '解析中…' : '解析分享' }}
         </button>

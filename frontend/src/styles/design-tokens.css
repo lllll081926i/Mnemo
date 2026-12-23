@@ -1,6 +1,6 @@
 /* 纸感与黑白共享组件语义，明暗模式只替换变量。 */
 
-:root {
+:root, [data-preview="paper"] {
   /* Surfaces */
   color-scheme: light;
   --bg-base: #faf9f5;
@@ -78,7 +78,7 @@
   --ft-file: #827d73;
 }
 
-html[data-theme="mono"] {
+html[data-theme="mono"], [data-preview="mono"] {
   --bg-base: #fff; --bg-surface: #fff; --bg-sidebar: #f7f7f7;
   --bg-hover: #f1f1f2; --bg-active: #e8e8ea; --bg-subtle: #f5f5f5;
   --text-primary: #202023; --text-secondary: #606067; --text-tertiary: #707078;
@@ -92,7 +92,7 @@ html[data-theme="mono"] {
 }
 
 /* ---------- 深色纸感：暖炭色表面与暖灰文字 ---------- */
-html.dark {
+html.dark, html.dark [data-preview="paper"] {
   color-scheme: dark;
   --bg-base: #1c1b18;
   --bg-surface: #23221e;
@@ -152,7 +152,7 @@ html.dark {
   --ft-file: #aaa393;
 }
 
-html.dark[data-theme="mono"] {
+html.dark[data-theme="mono"], html.dark [data-preview="mono"] {
   --bg-base: #171719; --bg-surface: #1e1e21; --bg-sidebar: #1b1b1e;
   --bg-hover: #2b2b2f; --bg-active: #37373d; --bg-subtle: #252529;
   --text-primary: #eeeeef; --text-secondary: #bcbcc3; --text-tertiary: #a4a4ae;
@@ -166,7 +166,7 @@ html.dark[data-theme="mono"] {
 }
 
 /* OLED 仅替换静态背景，强调色、文字、边框及交互反馈保持原样。 */
-html.dark.oled {
+html.dark.oled, html.dark.oled [data-preview] {
   --bg-base: #000000;
   --bg-surface: #000000;
   --bg-sidebar: #000000;

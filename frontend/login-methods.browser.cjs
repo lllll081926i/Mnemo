@@ -124,6 +124,7 @@ async function main() {
       await page.evaluate(() => { window.__requireVerification = true })
       await page.getByRole('button', { name: '获取验证码', exact: true }).click()
       await page.locator('.login-verification').waitFor()
+      await page.waitForFunction(() => !document.querySelector('.login-verification').closest('[class*="enter-active"]'))
       const verificationCenter = await page.locator('.login-verification').evaluate(element => {
         const bounds = element.getBoundingClientRect()
         return { x: (bounds.left + bounds.right - window.innerWidth) / 2, y: (bounds.top + bounds.bottom - window.innerHeight) / 2 }

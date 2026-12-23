@@ -1382,6 +1382,7 @@ watch(() => props.file, (f) => { if (f) activeFile.value = f })
 watch(() => [props.account.user_id, props.account.drive_id, activeFile.value.file_id], loadPreview)
 
 function onKey(e) {
+  if (isReaderKind.value && e.key === 'Tab') readerChromeVisible.value = true
   if (isImmersive.value && (e.ctrlKey || e.metaKey || e.altKey || e.target?.closest?.('input, textarea, select, button, [contenteditable="true"]'))) return
   if (kind.value === 'text' && (e.ctrlKey || e.metaKey) && (e.key === 's' || e.code === 'KeyS') && isModified.value) {
     e.preventDefault()
@@ -1533,12 +1534,13 @@ function decodeText(u8) {
   <Modal
     :dialog-class="'preview-modal' + (isImmersive ? ' immersive' : '') + (isReaderKind ? ' reader-immersive' : '') + (isReaderKind && !effectiveReaderChrome ? ' reader-chrome-hidden' : '')"
     :hide-head="isImmersive"
-    :focus-dialog="isImmersive"
+    :focus-dialog="isImmersive || isReaderKind"
     :window-controls="true"
     width=""
     @close="handleCloseRequest"
     body-class="preview-body"
   >
+    <span v-if="isReaderKind && !effectiveReaderChrome" class="pv-reader-hint" role="status">单击正文或按 Tab 显示工具栏</span>
     <!-- 顶部极薄隐形拖拽热区（沉浸模式下隐藏顶栏时仍支持拖动窗口） -->
     <div v-if="(isReaderKind && !effectiveReaderChrome) || (kind === 'image' && uiHidden)" class="pv-reader-drag-strip" aria-hidden="true"></div>
     <!-- 自定义高级弹窗头部（图片/音频为沉浸式浮层，不使用实体头栏） -->
@@ -2070,6 +2072,13 @@ function decodeText(u8) {
 }
 
 /* 阅读器沉浸式壳：顶部状态栏与工具条采用 GPU 合成层悬浮显隐，默认隐藏释放 100% 阅读画布 */
+.pv-reader-hint {
+  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 4;
+  padding: 6px 12px; border-radius: var(--radius-full); background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm); color: var(--text-secondary); font-size: 12px; pointer-events: none;
+  animation: reader-hint 3s forwards;
+}
+@keyframes reader-hint { 0%, 80% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 :global(.modal.preview-modal.reader-immersive) {
   position: relative;
 }

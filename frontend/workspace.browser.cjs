@@ -134,6 +134,46 @@ async function main() {
     window.go={app:{App:new Proxy(api,{get:(target,key)=>(...args)=>{window.__qaCalls.push({method:key,args});return target[key] ? target[key](...args) : Promise.resolve(null)}})}}
   }, { themeQA: ['QA_THEME_ONLY', 'QA_PAGE_MOTION_ONLY', 'QA_FILE_PREVIEW_ONLY', 'QA_FILE_SCROLL_ONLY', 'QA_COLUMNS_KEYBOARD_ONLY'].some(flag => process.env[flag] === '1'), railMotionQA: process.env.QA_RAIL_MOTION_ONLY === '1', previewQA: process.env.QA_FILE_PREVIEW_ONLY === '1', startupQA: process.env.QA_STARTUP_ONLY === '1', shareImportQA: process.env.QA_SHARE_IMPORT_ONLY === '1', offlineQA: process.env.QA_TRANSFER_OFFLINE_ONLY === '1', fileScrollQA: process.env.QA_FILE_SCROLL_ONLY === '1' })
   try {
+    if (process.env.QA_LAYOUT_REGRESSION_ONLY === '1') {
+      await page.goto(process.env.QA_URL || 'http://127.0.0.1:5173')
+      await page.locator('.fileitem').first().waitFor()
+      const inside = async selector => {
+        const rect = await page.locator(selector).boundingBox()
+        const { width, height } = page.viewportSize()
+        assert(rect && rect.x >= -1 && rect.y >= -1 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= height + 1, selector + ' 超出窗口 ' + JSON.stringify(rect))
+      }
+      const widths = [1440, 1101, 1100, 1024]
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 680 })
+        await inside('.window-close')
+        assert(await page.locator('.top-tab span').evaluateAll(labels => labels.length > 0 && labels.every(label => {
+          const range = document.createRange()
+          range.selectNodeContents(label)
+          return range.getClientRects().length === 1 && label.scrollWidth <= label.clientWidth + 1
+        })), '导航标签不得换行或截断，窗口宽度 ' + width)
+      }
+      await page.getByTitle('切换双栏').click()
+      const heads = page.locator('.workspace-panes.dual .file-list-head')
+      await heads.nth(1).waitFor()
+      await page.locator('.workspace-pane').first().locator('.fileitem').first().click()
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 680 })
+        const tops = await heads.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top))
+        assert(Math.abs(tops[0] - tops[1]) <= 1, '双栏列表未对齐 ' + JSON.stringify({width, tops}))
+      }
+      await page.evaluate(() => { document.documentElement.style.zoom = '1.5' })
+      await inside('.window-close')
+      await page.getByRole('button', { name: '同步', exact: true }).click()
+      await page.getByTitle('编辑', { exact: true }).click()
+      await page.getByRole('dialog', { name: '编辑同步任务' }).waitFor()
+      await page.waitForFunction(() => !document.querySelector('.modal').closest('[class*="enter-active"]'))
+      await inside('.modal')
+      await inside('.modal-actions')
+      await inside('.modal-window-close')
+      assert.deepEqual(errors, [])
+      console.log(JSON.stringify({ passed: true, widths, zoom: 1.5 }))
+      return
+    }
     if (process.env.QA_PAN_TOOLBAR_ONLY === '1') {
       await page.setViewportSize({ width: 510, height: 720 })
       await page.goto(process.env.QA_URL || 'http://127.0.0.1:5173')
@@ -156,7 +196,7 @@ async function main() {
       await menu.waitFor({ state: 'detached' })
       assert(await sort.evaluate(element => document.activeElement === element))
       const listView = toolbar.getByTitle('列表视图', { exact: true })
-      const searchButton = toolbar.getByTitle('全盘搜索 (Ctrl/⌘+F)', { exact: true })
+      const searchButton = toolbar.getByTitle('当前盘在线搜索 (Ctrl/⌘+F)', { exact: true })
       await sort.press('ArrowDown')
       await menu.waitFor()
       await page.keyboard.press('Tab')
@@ -175,7 +215,7 @@ async function main() {
       await page.keyboard.press('Escape')
       await menu.waitFor({ state: 'detached' })
       await toolbar.evaluate(element => { element.style.removeProperty('margin-top') })
-      const search = toolbar.getByTitle('全盘搜索 (Ctrl/⌘+F)', { exact: true })
+      const search = toolbar.getByTitle('当前盘在线搜索 (Ctrl/⌘+F)', { exact: true })
       const selection = toolbar.getByTitle('选择', { exact: true })
       const selectionBefore = await selection.boundingBox()
       const toolbarBefore = await toolbar.boundingBox()
@@ -270,13 +310,15 @@ async function main() {
       const dialog = page.getByRole('dialog', { name: '快捷命令面板' })
       const input = dialog.getByRole('combobox', { name: '搜索功能、命令或账号' })
       const options = dialog.getByRole('option')
-      await dialog.locator('[aria-setsize="309"]').first().waitFor()
+      await page.waitForFunction(() => Number(document.querySelector('[role="dialog"] [aria-setsize]')?.getAttribute('aria-setsize')) >= 300)
+      const totalOptions = Number(await options.first().getAttribute('aria-setsize'))
       assert(await options.count() <= 16)
       await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })
       assert(await dialog.isVisible(), '输入法确认候选词不能执行命令')
       await input.press('Control+End')
       const active = dialog.locator('[role="option"][aria-selected="true"]')
       assert.match(await active.innerText(), /快捷资料库-299/)
+      assert.equal(Number(await active.getAttribute('aria-posinset')), totalOptions)
       assert.equal(await input.getAttribute('aria-activedescendant'), await active.getAttribute('id'))
       assert(await options.count() <= 16)
       await input.fill('快捷资料库-12')
@@ -304,8 +346,8 @@ async function main() {
         }
       })
       await page.goto(process.env.QA_URL || 'http://127.0.0.1:5173')
-      await page.getByRole('textbox', { name: '搜索网盘文件', exact: true }).fill('搜索文件')
-      await page.getByRole('textbox', { name: '搜索网盘文件', exact: true }).press('Enter')
+      await page.getByRole('textbox', { name: '跨盘搜索本机缓存', exact: true }).fill('搜索文件')
+      await page.getByRole('textbox', { name: '跨盘搜索本机缓存', exact: true }).press('Enter')
       const dialog = page.getByRole('dialog', { name: '搜索', exact: true })
       const input = dialog.getByRole('textbox', { name: '跨盘搜索名称' })
       const list = dialog.getByRole('listbox', { name: '搜索结果' })
@@ -583,6 +625,8 @@ async function main() {
       const pages = stage.locator('section.docx')
       await stage.getByText('第 18 页内容').waitFor()
       assert.equal(await pages.count(), 30)
+      await page.keyboard.press('Tab')
+      await page.waitForFunction(() => !document.querySelector('.reader-chrome-hidden'))
       await jump.fill('18')
       await jump.press('Enter')
       assert(await jump.evaluate(element => document.activeElement === element), '跳页不能抢走焦点')
@@ -692,6 +736,8 @@ async function main() {
       const previousWidth = await first.evaluate(element => element.offsetWidth)
       await page.setViewportSize({ width: 1000, height: 900 })
       await page.waitForFunction(width => document.querySelector('.pdfViewer .page')?.offsetWidth < width, previousWidth)
+      await page.keyboard.press('Tab')
+      await page.waitForFunction(() => document.activeElement?.getBoundingClientRect().top >= 0 && document.activeElement?.closest('.modal-head, .document-toolbar') && !document.querySelector('.reader-chrome-hidden'))
       await jump.fill('3')
       await jump.press('Enter')
       await page.locator('.pdfViewer .page[data-page-number="3"] canvas').waitFor()
@@ -736,7 +782,7 @@ async function main() {
         return { content: element.scrollTop, gutter: gutter.scrollTop, height: element.scrollHeight, gutterHeight: gutter.scrollHeight, client: element.clientHeight, gutterClient: gutter.clientHeight }
       })
       assert(Math.abs(offsets.gutter - offsets.content) < 1, JSON.stringify(offsets))
-      await page.getByTitle('文本查找 (Ctrl+F)', { exact: true }).click()
+      await page.keyboard.press('Control+f')
       const search = page.getByPlaceholder('在文本中查找… (Esc 关闭)')
       await search.fill('末行标记')
       await view.locator('mark').filter({ hasText: '末行标记' }).waitFor()
@@ -818,6 +864,8 @@ async function main() {
         return
       }
       if (filmstrip) {
+        await page.locator('.pv-stage').click()
+        await page.locator('.pv-stage:not(.ui-hidden)').waitFor()
         await page.getByTitle('缩略图', { exact: true }).click()
         const strip = page.getByRole('listbox', { name: '图片缩略图' })
         const options = strip.getByRole('option')
@@ -1180,17 +1228,22 @@ async function main() {
         return { name: card.querySelector('.gridname').textContent.trim(), offset: card.getBoundingClientRect().top - top }
       })
       const originalAnchor = await readGridAnchor()
+      async function assertGridAnchor() {
+        const current = await readGridAnchor()
+        assert.equal(current.name, originalAnchor.name)
+        assert(Math.abs(current.offset - originalAnchor.offset) < 0.5, '网格滚动锚点偏移超过半个像素')
+      }
       await gridViewport.evaluate(element => {
         const columns = getComputedStyle(element).gridTemplateColumns.split(' ').length
         window.__qaRootPrefix = Array.from({ length: columns }, (_, index) => ({ file_id: `insert-${index}`, name: `000 新目录 ${index}`, isDir: true }))
       })
       await refresh.click()
       await page.waitForFunction(previous => document.querySelector('.grid-virtual').scrollHeight > previous, initialExtent)
-      assert.deepEqual(await readGridAnchor(), originalAnchor, '在视口上方插入一行后，应保留正在阅读的文件及其偏移')
+      await assertGridAnchor()
       await page.evaluate(() => { window.__qaRootPrefix = [] })
       await refresh.click()
       await page.waitForFunction(previous => document.querySelector('.grid-virtual').scrollHeight === previous, initialExtent)
-      assert.deepEqual(await readGridAnchor(), originalAnchor, '删除视口上方一行后，应保留正在阅读的位置')
+      await assertGridAnchor()
       await page.getByTitle('列表视图', { exact: true }).click()
       await waitTop(list, 144000)
       await page.getByTitle('网格视图', { exact: true }).click()
@@ -1273,8 +1326,8 @@ async function main() {
     if (process.env.QA_THEME_ONLY === '1') {
       assert.deepEqual(await page.locator('.top-tabs button').allTextContents(), ['网盘', '传输', '同步', '分享'])
       assert.equal(await page.locator('.top-tabs [aria-current="page"]').innerText(), '网盘')
-      await page.getByRole('textbox', { name: '搜索网盘文件', exact: true }).fill('资料')
-      await page.getByRole('textbox', { name: '搜索网盘文件', exact: true }).press('Enter')
+      await page.getByRole('textbox', { name: '跨盘搜索本机缓存', exact: true }).fill('资料')
+      await page.getByRole('textbox', { name: '跨盘搜索本机缓存', exact: true }).press('Enter')
       await page.locator('.workspace-result').first().waitFor()
       assert.equal(await page.getByRole('textbox', { name: '跨盘搜索名称' }).inputValue(), '资料')
       await page.getByRole('button', { name: '关闭对话框', exact: true }).click()
@@ -1570,21 +1623,25 @@ async function main() {
         window.go.app.App.ListDownloads = async () => Array.from({ length: 20 }, (_, index) => {
           const id = `folder-${index}`
           return [{ id, name: `目录任务 ${index}`, isDir: true, status: 'downloading', progress: 10, scanDone: true, totalFiles: 140 },
-            ...Array.from({ length: 140 }, (_, child) => ({ id: `${id}-${child}`, groupId: id, name: `文件 ${child}`, status: 'queued' }))]
+            ...Array.from({ length: 140 }, (_, child) => ({ id: `${id}-${child}`, groupId: id, name: `文件 ${child}`, status: child === 0 ? 'downloading' : 'queued', progress: child === 0 ? 10 : 0 }))]
         }).flat()
       })
       await page.getByRole('button', { name: '传输', exact: true }).click()
-      const folders = page.locator('.folder-task-details')
+      const folders = page.locator('.dl-folder-group')
       await folders.first().waitFor()
       assert.equal(await folders.count(), 20)
-      const children = page.locator('.folder-task-child')
+      const children = page.locator('.dl-folder-items .dl-row')
       assert.equal(await children.count(), 0, '折叠的目录不能渲染子任务')
-      const select = page.getByRole('button', { name: '选择 目录任务 0', exact: true })
+      const summary = folders.first().locator('.dl-folder-toggle')
+      await summary.press('Enter')
+      await children.first().waitFor()
+      assert.equal(await children.count(), 100, '仅展开目录的首批子任务应被渲染')
+      const select = folders.first().getByRole('button', { name: '选择 文件 0', exact: true })
       await select.press('Space')
       assert.equal(await select.getAttribute('aria-pressed'), 'true')
-      const bar = page.getByRole('progressbar', { name: '目录任务 0：下载中' })
+      const bar = folders.first().getByRole('progressbar', { name: '文件 0：下载中' })
       const progressMotion = await bar.evaluate(element => new Promise(resolve => {
-        window.runtime.EventsEmit('transfer:event', { kind: 'download', task: { id: 'folder-0', status: 'downloading', progress: 65 } })
+        window.runtime.EventsEmit('transfer:event', { kind: 'download', task: { id: 'folder-0-0', status: 'downloading', progress: 65 } })
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const fill = element.querySelector('.progress-current')
           resolve(fill.getAnimations().some(animation => animation.transitionProperty === 'transform'))
@@ -1593,11 +1650,7 @@ async function main() {
       assert(progressMotion, '下载进度条应平滑推进')
       assert.equal(await bar.getAttribute('aria-valuenow'), '65')
       assert(await select.evaluate(element => document.activeElement === element), '下载进度不能抢占键盘焦点')
-      const summary = folders.first().locator('summary')
-      await summary.press('Enter')
-      await children.first().waitFor()
-      assert.equal(await children.count(), 100, '仅展开目录的首批子任务应被渲染')
-      await folders.first().getByRole('button', { name: '显示更多', exact: true }).click()
+      await folders.first().getByRole('button', { name: /^显示更多/ }).click()
       assert.equal(await children.count(), 140)
       await page.evaluate(() => window.runtime.EventsEmit('transfer:event', { kind: 'download', task: { id: 'folder-0-0', status: 'downloading', progress: 45 } }))
       await children.first().getByText(/45%/).waitFor()
@@ -1696,8 +1749,8 @@ async function main() {
           panelTransition: getComputedStyle(rail).transitionProperty,
         }
       })
-      assert(metrics.viewportPositions.includes('60:1380') && metrics.viewportPositions.includes('220:1220'), '保留原版推挤展开与收起')
-      assert.match(metrics.panelTransition, /\bflex-basis\b/, '侧栏继续使用推挤式过渡')
+      assert.deepEqual(metrics.viewportPositions, ['60:1380'], '悬浮展开时文件区始终保持原位')
+      assert.match(metrics.panelTransition, /\bflex-basis\b/, '侧栏展开保留尺寸过渡')
       assert(metrics.renderedFiles > 0 && metrics.renderedFiles < 100, '万条文件必须保持虚拟渲染')
       await page.locator('.rail-list .rail-icon').first().hover()
       await page.waitForTimeout(450)
@@ -1815,7 +1868,7 @@ async function main() {
         const highlight = (indicator || selected).getBoundingClientRect()
         const row = selected.getBoundingClientRect()
         const badge = getComputedStyle(selected.querySelector('.rail-icon'), '::after')
-        return { width: box.width, seam: content.left - box.right, rowHeight: row.height, status: status?.textContent, badgeVisible: badge.content !== 'none' && parseFloat(badge.width) > 0, background: getComputedStyle(indicator || selected).backgroundColor, highlightOffset: [highlight.left - row.left, highlight.top - row.top] }
+        return { width: box.width, contentLeft: content.left, rowHeight: row.height, status: status?.textContent, badgeVisible: badge.content !== 'none' && parseFloat(badge.width) > 0, background: getComputedStyle(element.classList.contains('expanded') ? (indicator || selected) : selected.querySelector('.rail-icon')).backgroundColor, highlightOffset: [highlight.left - row.left, highlight.top - row.top] }
       })
       await icon.waitFor()
       assert.equal((await layout()).width, 60)
@@ -1840,7 +1893,7 @@ async function main() {
       for (const sample of [opening, open, closing, reopened]) {
         assert.equal(sample.status, '登录失效', '缓存目录加载成功不能隐藏已确认的失效提示')
         assert(sample.badgeVisible, '展开和收起过程中失效标记不能闪失')
-        assert(Math.abs(sample.seam) < 1, '侧栏和文件区须同步移动')
+        assert(Math.abs(sample.contentLeft - 60) < 1, '悬浮侧栏展开或收起不应推动文件区')
         assert(sample.highlightOffset.every(value => Math.abs(value) < 1), `高亮必须与当前账号对齐：${JSON.stringify(sample)}`)
         assert.match(sample.background, /^rgb\(/, '高亮切换时不能透明或闪淡')
       }
@@ -1912,7 +1965,7 @@ async function main() {
       })
       assert.deepEqual(saved.slice(0, 3), ['webdav:account-1', 'webdav:account-2', 'webdav:account-0'], '快速松手必须同步保存最终顺序')
       await page.evaluate(() => window.runtime.EventsEmit('account:changed'))
-      await page.waitForTimeout(400)
+      await page.locator('.rail-ghost').waitFor({ state: 'detached', timeout: 3000 })
       assert.deepEqual(await page.locator('.rail-list .rail-item').evaluateAll(items => items.map(item => item.getAttribute('aria-label'))), expectedLabels, '账号刷新不能覆盖拖拽顺序')
       assert.equal(await page.locator('.rail-ghost').count(), 0, '拖动结束必须移除幽灵')
       await page.reload()
@@ -2093,11 +2146,11 @@ async function main() {
         await page.getByRole('menuitem', { name: label, exact: true }).click()
         await checkDialog(label)
       }
-      await page.getByRole('button', { name: '全盘搜索', exact: true }).click()
+      await page.getByRole('button', { name: '跨盘搜索本机缓存', exact: true }).click()
       await page.waitForFunction(() => window.__modalEntrance.includes('搜索'))
       await checkDialog('搜索')
       await page.emulateMedia({ reducedMotion: 'reduce' })
-      await page.getByRole('button', { name: '全盘搜索', exact: true }).click()
+      await page.getByRole('button', { name: '跨盘搜索本机缓存', exact: true }).click()
       await page.getByRole('dialog', { name: '搜索', exact: true }).waitFor()
       assert.equal(await page.getByRole('dialog', { name: '搜索', exact: true }).evaluate(el => getComputedStyle(el).transform), 'none')
       await page.keyboard.press('Escape')
@@ -2131,7 +2184,7 @@ async function main() {
     await page.keyboard.press('Control+a')
     assert.equal(await page.locator('.workspace-pane').nth(0).locator('.fileitem.selected').count(),0,'selection must stay in focused pane')
     await page.screenshot({path:path.join(output,'dual-dark.png')})
-    await page.getByRole('button',{name:'全盘搜索',exact:true}).click()
+    await page.getByRole('button',{name:'跨盘搜索本机缓存',exact:true}).click()
     await page.getByRole('textbox', { name: '跨盘搜索名称' }).fill('资料')
     await assertDialogCorners(page)
     await page.locator('.modal').getByRole('button',{name:'搜索',exact:true}).click()

@@ -46,11 +46,13 @@ const api = vi.hoisted(() => ({
   prewarmRootDirectories: vi.fn().mockResolvedValue({ cached: 0, warmed: 0, failed: 0 }),
   setAccountCustomMeta: vi.fn(),
   login: vi.fn(),
+  CancelProviderLogin: vi.fn().mockResolvedValue(undefined),
   ListShareHistory: vi.fn(),
   ListSyncConfigs: vi.fn(),
   ListSyncRunStates: vi.fn().mockResolvedValue({}),
   RunDiagnostics: vi.fn(),
   ExportDiagnostics: vi.fn(),
+  ExportFile: vi.fn(),
   GetSettings: vi.fn(),
   GetDownloadDirectory: vi.fn().mockResolvedValue('D:/系统下载'),
   OpenDownloadDirectory: vi.fn().mockResolvedValue(undefined),
@@ -247,6 +249,29 @@ describe('文件目标与视图边界', () => {
     await wrapper.findAll('.tree-node').find(node => node.text().includes('回收站')).trigger('click')
     await flushPromises()
   }
+  it('原生文档按权限隐藏复制，取消保存后仍可用所选格式重试导出', async () => {
+    const doc = { ...file, name: '文稿', copy_blocked: true, export_formats: ['docx', 'pdf'] }
+    const wrapper = await setup({ copy: true, download: true, export: true }, [doc])
+    await wrapper.get('.fileitem').trigger('click')
+    expect(wrapper.find('.pan-selection-actions [title="复制到"]').exists()).toBe(false)
+    const button = wrapper.get('.pan-selection-actions .primary')
+    expect(button.text()).toBe('导出为…')
+    await button.trigger('click')
+    expect(wrapper.vm.exportFormat).toBe('docx')
+    api.ExportFile.mockResolvedValueOnce('').mockResolvedValueOnce('D:/文稿.pdf')
+    const save = () => document.querySelector('.modal-actions .primary').click()
+    save()
+    await flushPromises()
+    expect(api.ExportFile).toHaveBeenLastCalledWith(account.user_id, account.drive_id, doc.file_id, 'docx')
+    expect(wrapper.vm.modal).toBe('export')
+    expect(wrapper.emitted('toast')).toBeUndefined()
+    wrapper.getComponent(UiSelect).vm.$emit('update:modelValue', 'pdf')
+    save()
+    await flushPromises()
+    expect(api.ExportFile).toHaveBeenLastCalledWith(account.user_id, account.drive_id, doc.file_id, 'pdf')
+    expect(wrapper.vm.modal).toBeNull()
+    expect(wrapper.emitted('toast')).toContainEqual(['文档已导出到 D:/文稿.pdf', 'success'])
+  })
   it('目录树右键只处理节点，列表菜单保留打开时的多选范围', async () => {
     const wrapper = await setup({ recycleBin: true })
     const rows = wrapper.findAll('.fileitem')
@@ -518,7 +543,7 @@ describe('文件区布局与键盘可访问性', () => {
   })
 
   it('双栏选项 ID 独立，虚拟列表支持跳转首尾并只引用已渲染选项', async () => {
-    api.capsOf.mockReturnValue({})
+    api.capsOf.mockReturnValue({ copy: true })
     api.listDir.mockResolvedValue(Array.from({ length: 1000 }, (_, index) => ({ file_id: `${index}`, name: `文件 ${index}`, isDir: false })))
     const workspace = mountAttached({ render: () => h('div', [h(PanView, { account }), h(PanView, { account, keyboardActive: false, locationKey: 'right' })]) })
     await flushPromises()
@@ -1264,7 +1289,7 @@ describe('主窗口顶栏', () => {
       const topbar = wrapper.get('.topbar')
       expect(topbar.find('[title="快捷命令面板 (Ctrl+P)"]').exists()).toBe(true)
       expect(topbar.find('[title="切换到深色"]').exists()).toBe(false)
-      expect(topbar.find('[title="全盘搜索"]').exists()).toBe(true)
+      expect(topbar.find('[title="跨盘搜索本机缓存"]').exists()).toBe(true)
       expect(topbar.find('[title="设置 (Alt+5)"]').exists()).toBe(true)
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true }))
       await nextTick()
@@ -1544,6 +1569,34 @@ afterEach(async () => {
 })
 
 describe('关键交互组件', () => {
+  it('没有兼容账号时直接引导添加，账号更新后继续导入', async () => {
+    api.ListShareHistory.mockResolvedValue([])
+    api.capsOf.mockReturnValue({ importShare: true })
+    const wrapper = mountAttached(ShareView, { props: { accounts: [], providers: [{ ID: 'pikpak', Capabilities: { importShare: true } }] } })
+    await flushPromises()
+    await wrapper.get('.share-toolbar-actions .btn.primary').trigger('click')
+    const button = document.querySelector('.modal-actions .primary')
+    expect(button.textContent).toContain('添加支持导入的账号')
+    button.click()
+    expect(wrapper.emitted('add-import-account')[0]).toEqual(['pikpak'])
+    await wrapper.setProps({ accounts: [{ user_id: 'pikpak_one', drive_id: '1' }] })
+    expect(document.querySelector('.modal-actions .primary').textContent).toContain('解析分享')
+  })
+
+  it('保存托盘开关失败后保留未保存提示并可重试', async () => {
+    api.GetSettings.mockResolvedValue({ closeToTray: true })
+    api.SaveSettings.mockRejectedValueOnce(new Error('保存失败')).mockResolvedValue(undefined)
+    const wrapper = mountAttached(SettingsView)
+    await flushPromises()
+    await wrapper.get('[aria-label="关闭窗口时隐藏到托盘"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('未保存')
+    await wrapper.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    expect(api.SaveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ closeToTray: false }))
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  })
+
   it('无标题的通用二级弹窗也提供右上角关闭按钮', async () => {
     const wrapper = mountAttached(Modal, { global: { stubs: { UiIcon: true } } })
     await nextTick()
@@ -2302,7 +2355,7 @@ describe('关键交互组件', () => {
     await flushPromises()
     expect(wrapper.find('.workspace-controls').exists()).toBe(false)
     expect(wrapper.findAll('.top-tabs button').map(button => button.text())).toEqual(['网盘', '传输', '同步', '分享'])
-    expect(wrapper.get('.top-search input').attributes('aria-label')).toBe('搜索网盘文件')
+    expect(wrapper.get('.top-search input').attributes('aria-label')).toBe('跨盘搜索本机缓存')
     await wrapper.get('button[aria-label="切换双栏"]').trigger('click')
     expect(wrapper.get('button[aria-label="切换单栏"]').attributes('aria-pressed')).toBe('true')
     expect(wrapper.findAll('.workspace-pane')).toHaveLength(2)
@@ -3605,6 +3658,25 @@ describe('关键交互组件', () => {
     expect(api.saveMounted.mock.calls[0][1]).not.toHaveProperty('verifyWrite')
   })
 
+  it('关闭 OneDrive 授权窗口只取消本次登录，迟到结果不再发出成功事件', async () => {
+    let resolveLogin
+    api.login.mockImplementationOnce(() => new Promise(resolve => { resolveLogin = resolve }))
+    const providers = [{ ID: 'onedrive', Meta: { label: 'OneDrive' }, Login: { fields: [{ key: 'oauth', type: 'oauth', label: '浏览器授权' }] } }]
+    const wrapper = mountAttached(LoginModal, { props: { initialProvider: 'onedrive', providers }, global: { stubs: { UiIcon: true } } })
+    await nextTick()
+    document.body.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(api.login).toHaveBeenCalledWith('onedrive', { oauth_attempt_id: expect.any(String) })
+    const id = api.login.mock.calls[0][1].oauth_attempt_id
+    expect(id).toBeTruthy()
+    wrapper.unmount()
+    expect(api.CancelProviderLogin).toHaveBeenCalledExactlyOnceWith(id)
+    resolveLogin()
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('toast')).toBeUndefined()
+  })
+
   it('登录请求期间锁定服务商，避免异步结果串到另一个网盘', async () => {
     localStorage.setItem('login_provider', 'dropbox')
     let resolveLogin
@@ -3622,7 +3694,7 @@ describe('关键交互组件', () => {
     document.body.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await nextTick()
 
-    expect(api.login).toHaveBeenCalledWith('dropbox', {})
+    expect(api.login).toHaveBeenCalledWith('dropbox', { oauth_attempt_id: expect.any(String) })
     const providerButtons = [...document.body.querySelectorAll('.lp-item')]
     const pikpakButton = providerButtons.find((button) => button.textContent.includes('PikPak'))
     expect(pikpakButton.disabled).toBe(true)
