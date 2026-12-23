@@ -27,6 +27,7 @@ func init() {
 		Caps: drive.NewCapabilities(providerID, map[string]bool{
 			"copy":            true,
 			"createShare":     true,
+			"importShare":     true,
 			"shareExpiration": true,
 			"shareHistory":    true,
 			"recycleBin":      true,
