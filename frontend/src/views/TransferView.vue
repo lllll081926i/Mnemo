@@ -300,17 +300,17 @@ const groupChildrenByID = computed(() => {
   return groups
 })
 const groupChildren = id => groupChildrenByID.value.get(id) || []
-const collapsedFolderIds = ref(new Set())
+const FOLDER_PAGE_SIZE = 100
+const folderOpen = ref(new Map())
+const folderLimits = ref(new Map())
 const failedGroupOnly = ref({})
 
-function toggleFolderCollapsed(id) {
-  const next = new Set(collapsedFolderIds.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  collapsedFolderIds.value = next
-}
 function toggleFailedGroup(id) {
   failedGroupOnly.value = { ...failedGroupOnly.value, [id]: !failedGroupOnly.value[id] }
+  folderOpen.value.set(id, true)
+}
+function showMoreChildren(section) {
+  folderLimits.value.set(section.id, section.visibleItems.length + FOLDER_PAGE_SIZE)
 }
 function folderNameOf(task) {
   if (!task?.groupId) return ''
@@ -359,7 +359,7 @@ const activeDownloads = computed(() => byKw(byAccount(downloadStatusBuckets.valu
 const doneDownloads = computed(() => byKw(byAccount(downloadStatusBuckets.value.done), (t) => `${t.name || ''} ${folderNameOf(t)} ${t.localPath || ''}`))
 const renderedDoneDownloads = computed(() => doneDownloads.value.slice(0, doneDownloadLimit.value))
 
-// 正在下载的直观分组视图：文件夹批次顶部附带总进度栏 + 默认直接展开所有子文件行；单文件直接平铺显示。
+// 分组操作保留全部任务。大目录按需显示子项，避免进度更新时重复渲染整批。
 const activeDownloadSections = computed(() => {
   const sections = []
   const groupSections = new Map()
@@ -390,13 +390,16 @@ const activeDownloadSections = computed(() => {
       sections.push({ kind: 'single', id: task.id, task })
     }
   }
+  for (const section of groupSections.values()) {
+    const id = section.id
+    const failedOnly = failedGroupOnly.value[id] && section.failedCount > 0
+    const matches = failedOnly ? section.items.filter(item => item.status === 'failed' || item.status === 'canceled') : section.items
+    section.open = folderOpen.value.get(id) ?? (matches.length <= FOLDER_PAGE_SIZE)
+    section.matchCount = matches.length
+    section.visibleItems = section.open ? matches.slice(0, folderLimits.value.get(id) || FOLDER_PAGE_SIZE) : []
+  }
   return sections
 })
-
-function visibleSectionItems(section) {
-  if (!failedGroupOnly.value[section.id]) return section.items
-  return section.items.filter(item => item.status === 'failed' || item.status === 'canceled')
-}
 
 const downloadSummary = computed(() => {
   let speed = 0
@@ -1443,10 +1446,10 @@ onBeforeUnmount(() => {
                     <button
                       type="button"
                       class="dl-folder-toggle"
-                      :aria-expanded="!collapsedFolderIds.has(section.id)"
-                      @click="toggleFolderCollapsed(section.id)"
+                      :aria-expanded="section.open"
+                      @click="folderOpen.set(section.id, !section.open)"
                     >
-                      <UiIcon :name="collapsedFolderIds.has(section.id) ? 'chevron-right' : 'chevron-down'" :size="14" />
+                      <UiIcon :name="section.open ? 'chevron-down' : 'chevron-right'" :size="14" />
                       <UiIcon name="folder" :size="16" class="ft-folder" />
                       <span class="dl-folder-title" :title="section.parent.localPath || section.parent.name">{{ section.parent.name }}</span>
                     </button>
@@ -1456,11 +1459,11 @@ onBeforeUnmount(() => {
                       <template v-if="section.failedCount"> · <span class="dl-stat-err">失败 {{ section.failedCount }}</span></template>
                     </span>
                     <div class="dl-folder-progress">
-                      <div class="dl-bar compact">
+                      <div class="dl-bar compact" role="progressbar" :aria-label="`${section.parent.name}：下载进度`" :aria-valuenow="section.parent.scanDone ? downProgress(section.parent) : undefined">
                         <div
                           class="dl-bar-fill"
                           :class="section.failedCount && !folderGroupPausable(section) ? 'error' : 'active'"
-                          :style="{ '--progress': (section.totalCount > 0 ? Math.min(1, section.completedCount / section.totalCount) : downProgress(section.parent) / 100) }"
+                          :style="{ '--progress': downProgress(section.parent) / 100 }"
                         ></div>
                       </div>
                       <span class="dl-folder-pct">{{ downProgress(section.parent) }}%</span>
@@ -1479,9 +1482,9 @@ onBeforeUnmount(() => {
                       <button type="button" class="btn-circle danger" title="移除整组下载" @click="removeFolderGroup(section)"><UiIcon name="x-circle" :size="13" /></button>
                     </div>
                   </div>
-                  <div v-if="!collapsedFolderIds.has(section.id)" class="dl-folder-items">
+                  <div v-if="section.open" class="dl-folder-items">
                     <TransferDownloadRow
-                      v-for="task in visibleSectionItems(section)"
+                      v-for="task in section.visibleItems"
                       :key="task.id"
                       :task="task"
                       :selected="selectedIds.has(task.id)"
@@ -1499,6 +1502,12 @@ onBeforeUnmount(() => {
                       @cancel="cancelTask"
                       @remove="removeTask"
                     />
+                    <button
+                      v-if="section.visibleItems.length < section.matchCount"
+                      type="button"
+                      class="btn sm"
+                      @click="showMoreChildren(section)"
+                    >显示更多（已显示 {{ section.visibleItems.length }} / {{ section.matchCount }}）</button>
                   </div>
                 </div>
                 <TransferDownloadRow

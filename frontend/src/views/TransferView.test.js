@@ -744,6 +744,29 @@ describe('传输页刷新调度', () => {
     expect(wrapper.text()).toContain('range http 503')
   })
 
+  it('大目录折叠时仍显示总进度，失败筛选可展开末批文件，加载更多保留所有任务', async () => {
+    api.ListDownloads.mockResolvedValueOnce([
+      { id: 'large', isDir: true, name: '大目录', status: 'downloading', scanDone: true, totalFiles: 123, progress: 36 },
+      ...Array.from({ length: 123 }, (_, i) => ({ id: String(i), groupId: 'large', name: '文件' + i, status: i === 122 ? 'failed' : 'queued' })),
+    ])
+    wrapper = mount(TransferView, { props: { accounts: [], providers: [] }, global: { stubs: { UiIcon: true } } })
+    await flushPromises()
+    expect(wrapper.get('.dl-folder-toggle').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('36')
+    expect(wrapper.get('.dl-folder-stats').text()).toContain('0 / 123')
+    expect(wrapper.findAll('.dl-row')).toHaveLength(0)
+    const filter = wrapper.get('.dl-folder-actions .tbtn')
+    await filter.trigger('click')
+    expect(wrapper.findAll('.dl-row')).toHaveLength(1)
+    expect(wrapper.get('.dl-row').text()).toContain('文件122')
+    await filter.trigger('click')
+    expect(wrapper.findAll('.dl-row')).toHaveLength(100)
+    expect(wrapper.vm.activeDownloadSections[0].items).toHaveLength(123)
+    await wrapper.get('.dl-folder-items > button').trigger('click')
+    expect(wrapper.findAll('.dl-row')).toHaveLength(123)
+    expect(wrapper.find('.dl-folder-items > button').exists()).toBe(false)
+  })
+
   it('文件夹下载默认直接展开展示每一个真实文件的下载进度，并支持按需收起分组', async () => {
     api.ListDownloads.mockResolvedValueOnce([
       { id: 'folder', isDir: true, name: '文件夹', status: 'downloading', scanDone: true, totalFiles: 2, completedFiles: 0, progress: 35, localPath: 'D:/dl/文件夹' },
