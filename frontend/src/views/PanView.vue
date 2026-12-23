@@ -7,7 +7,7 @@ import {
   formatBytes, formatTime, formatTimeParts, iconOf, extOf, openKindOf, copyText,
   capsOf, providerMetaOf, providerOf, accountName, providerIconUrl, GetDirectoryCache, SaveDirectoryCache, DeleteDirectoryCache, OpenBrowser,
   openTrashWebsite as openTrashWebsiteApi, listDeletionHistory, restoreDeletionHistory, previewEnterpriseTrash, clearDeletionHistory,
-  openPreviewWindow, onEvent, ExportFile, openCloudEditor,
+  openPreviewWindow, onEvent, CloudRevision, ExportFile, openCloudEditor,
 } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import DropdownBtn from '../components/DropdownBtn.vue'
@@ -120,7 +120,7 @@ function confirmClearIntegratedTrash() {
 import { getPrefs, setPref } from '../appearance'
 import { createNavigationHistory } from '../navigation'
 import { directoryCacheKey, recordAccountHealth } from '../workspace'
-import { uniqueFileSelection, transferFiles, transferProblem, sameSpace } from '../file-transfer'
+import { uniqueFileSelection, transferFiles, transferProblem, sameSpace, copyConfirmation } from '../file-transfer'
 import { matchShortcut } from '../shortcuts'
 import { fileClipboard, clipboardBusy, setFileClipboard, clearFileClipboard, retainClipboardFiles, clipboardPasteSource, rememberClipboardCopy, clipboardMigrationEvent } from '../file-clipboard'
 import { recordRecentItem, recentItems, recentEnabled, removeRecentItem } from '../recent-items'
@@ -166,6 +166,31 @@ const refreshing = ref(false)
 const refreshBusy = computed(() => loading.value || refreshing.value)
 const error = ref('')
 const staleError = ref('')
+let pageActive = false
+const cloudChanged = ref(false)
+let revision, changeTimer, pollGeneration = 0
+function stopChangePolling() {
+  clearTimeout(changeTimer)
+  pollGeneration++
+}
+function startChangePolling() {
+  stopChangePolling()
+  if (!pageActive || !caps.value.changeNotice || !uid.value || !did.value) return
+  const generation = pollGeneration
+  async function poll() {
+    let delay = 90000
+    try {
+      if (!document.hidden) {
+        const next = await CloudRevision(uid.value, did.value)
+        if (generation !== pollGeneration) return
+        if (revision !== undefined && revision !== next) cloudChanged.value = true
+        revision = next
+      }
+    } catch { delay = 600000 }
+    if (generation === pollGeneration) changeTimer = setTimeout(poll, delay)
+  }
+  void poll()
+}
 const favoriteError = ref('')
 const keyword = ref('')       // 全盘搜索关键词
 const submittedSearchQuery = ref('')
@@ -750,6 +775,7 @@ async function load(id, options = {}) {
     cacheDir(ckey, list)
     if (epoch === cacheEpoch && isPersistableMode(snapMode)) persistDir(ckey, list, epoch).catch(() => {})
     if (snapMode === 'list') {
+      cloudChanged.value = false
       updateTreeSnapshot(id, list, snapUid, snapDid)
       scheduleDirectoryPrefetch(list)
     }
@@ -1660,7 +1686,15 @@ function showVersions(items) {
 }
 
 function supportsCopy(items) {
-  return caps.value.copy && !items.some(file => file.copy_blocked || (items.length > 1 && file.copy_single_only))
+  if (!caps.value.copy) return false
+  const range = !items && selectionRange.value
+  const files = items || range?.files || explicitSelection.value
+  const first = range ? range.first : 0
+  const last = range ? range.last : files.length - 1
+  for (let i = first; i <= last; i++) {
+    if (files[i].copy_blocked || (last > first && files[i].copy_single_only)) return false
+  }
+  return true
 }
 function exportable(file) {
   return !!(caps.value.export && file?.export_formats?.length && !file.isDir)
@@ -1691,7 +1725,7 @@ async function exportDocument() {
   } finally { modalBusy.value = false }
 }
 const selectedMoreItems = computed(() => [
-  versionMenu(selected.value),
+  selectedCount.value === 1 && versionMenu(selected.value),
   props.dual && caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
   props.dual && caps.value.rename && { icon: 'pencil', label: '重命名', action: 'rename' },
   props.dual && { icon: 'star', label: allSelectedFav.value ? '移出收藏' : '加入收藏', action: 'favorite' },
@@ -2084,7 +2118,7 @@ function pasteFiles(moveOverride = false) {
       } else {
         if (moving) retainClipboardFiles(source, result.completed)
         else if (sameSpace(source, target)) rememberClipboardCopy(source, target, result.completed, true)
-        emit('toast', `已${moving ? '移动' : '复制'}到目标目录`, 'success')
+        emit('toast', moving ? '已移动到目标目录' : copyConfirmation(result.receipts), 'success')
       }
       invalidateDirCache(source.account.user_id, source.account.drive_id, 'list', source.dirId)
       invalidateDirCache(target.account.user_id, target.account.drive_id, 'list', target.dirId)
@@ -2192,7 +2226,11 @@ async function onDirPicked(target) {
     await run(() => move(uid.value, did.value, ids, target.id), '已移动', { removeIds: target.id !== dirId.value ? ids : [] })
     await invalidateDirCache(uid.value, did.value, 'list', target.id)
   } else if (which === 'copydir') {
-    await run(() => copy(uid.value, did.value, ids, target.id), '已复制')
+    await run(async () => {
+      const receipts = await copy(uid.value, did.value, ids, target.id)
+      if (!Array.isArray(receipts) || receipts.length !== ids.length) throw new Error('网盘未确认全部副本，请核对目标目录')
+      emit('toast', copyConfirmation(receipts), 'success')
+    })
     await invalidateDirCache(uid.value, did.value, 'list', target.id)
   }
 }
@@ -2449,6 +2487,9 @@ function onKey(e) {
 }
 
 watch([uid, did, rootKey], () => {
+  revision = undefined
+  cloudChanged.value = false
+  startChangePolling()
   searchReturn.value = null
   trashGeneration++
   integratedTrashRecords.value = []
@@ -2642,7 +2683,6 @@ watch([listEl, () => currentScrollKey()], ([el, nextKey]) => {
 }, { flush: 'post' })
 watch([listShown, viewMode], () => nextTick(() => updateVirtualMetrics()), { flush: 'post' })
 
-let pageActive = false
 let pageWasDeactivated = false
 let dirtyDirectory = false
 let dirtyFavorites = false
@@ -2655,6 +2695,7 @@ let uploadRefreshTimer = null
 function activatePage() {
   if (pageActive) return
   pageActive = true
+  startChangePolling()
   window.addEventListener('keydown', onKey)
   window.addEventListener('mousemove', sideMove)
   window.addEventListener('mouseup', sideUp)
@@ -2673,6 +2714,7 @@ function activatePage() {
   }
 }
 function deactivatePage() {
+  stopChangePolling()
   cancelDirectoryPrefetch()
   pageWasDeactivated = true
   pageActive = false
@@ -2960,7 +3002,7 @@ onBeforeUnmount(() => {
                   <button v-if="!dual && caps.createShare" class="tbtn" title="分享 (Ctrl+Shift+S)" @click="openShareModal"><UiIcon name="share" :size="15" />分享</button>
                   <button v-if="!dual && caps.rename" class="tbtn" :title="selectedCount === 1 ? '重命名 (F2)' : '批量重命名'" @click="openRenameSelected"><UiIcon name="pencil" :size="15" />重命名</button>
                   <button v-if="caps.move" class="tbtn" title="移动到" @click="modalFile = [...selected]; modal = 'movedir'"><UiIcon name="move" :size="15" />移动</button>
-                  <button v-if="supportsCopy(selected)" class="tbtn" title="复制到" @click="modalFile = [...selected]; modal = 'copydir'"><UiIcon name="copy" :size="15" />复制</button>
+                  <button v-if="supportsCopy()" class="tbtn" title="复制到" @click="modalFile = [...selected]; modal = 'copydir'"><UiIcon name="copy" :size="15" />复制</button>
                   <button v-if="!dual" class="tbtn" :title="allSelectedFav ? '移出收藏' : '加入收藏'" @click="toggleFav(selected[0])"><UiIcon name="star" :size="15" />{{ allSelectedFav ? '取藏' : '收藏' }}</button>
                   <button v-if="!dual && canMigrate" class="tbtn" title="迁移到其他网盘" @click="openMigrateSelected"><UiIcon name="migrate" :size="15" />迁移</button>
                 </div>
@@ -3067,6 +3109,11 @@ onBeforeUnmount(() => {
 
           <template v-else>
           <div v-if="mode === 'search' && searchNotice" class="directory-stale" role="note" :title="searchNotice"><span>{{ searchNotice }}</span></div>
+          <div v-if="cloudChanged && mode === 'list' && !staleError" class="directory-stale" role="status">
+            <span>网盘有变化，当前目录可能已过期</span>
+            <button type="button" :disabled="refreshBusy" @click="refreshFromToolbar">刷新目录</button>
+            <button type="button" @click="cloudChanged = false">忽略</button>
+          </div>
           <div v-if="staleError" class="directory-stale" role="status" :title="staleError">
             <UiIcon name="warning" :size="14" />
             <span>刷新失败，当前显示为本地缓存</span>

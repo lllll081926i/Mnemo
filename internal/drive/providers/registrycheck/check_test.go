@@ -95,14 +95,19 @@ func TestOfflineCapabilitiesMatchCompleteAdapters(testContext *testing.T) {
 func TestFileCapabilityAdapters(t *testing.T) {
 	for _, p := range drive.All() {
 		d := p.Factory()
+		_, changes := d.(drive.ChangeDriver)
 		_, version := d.(drive.VersionDriver)
 		_, export := d.(drive.ExportDriver)
+		_, receipt := d.(drive.CopyReceiptDriver)
+		if receipt != (p.ID == "dropbox" || p.ID == "gdrive" || p.ID == "pan123") {
+			t.Errorf("%s 复制回执适配器登记错误", p.ID)
+		}
 		_, thumbnail := d.(drive.ThumbnailDriver)
 		if thumbnail != (p.ID == "dropbox") {
 			t.Errorf("%s 缩略图适配器登记错误", p.ID)
 		}
 		for _, caps := range []drive.Capabilities{p.Caps, d.Capabilities(), drive.RegistryCaps(p.ID)} {
-			if caps.Versions != version || caps.Export != export {
+			if caps.ChangeNotice != changes || caps.Versions != version || caps.Export != export {
 				t.Errorf("%s 版本历史或导出能力不匹配", p.ID)
 			}
 		}

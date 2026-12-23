@@ -5,7 +5,7 @@ import { listAccounts, listProviders, prewarmRootDirectories, removeAccount, onE
 import { applyAppearance, getLastDriveSelection, setLastDriveSelection, clearLastDriveSelection, getAccountAlias, getAccountCustomIcon, setAccountCustomMeta, useOrderedAccounts } from './appearance'
 import WorkspaceView from './views/WorkspaceView.vue'
 import { accountHealth, healthLabels, recordAccountHealth, syncAccountAuthState } from './workspace'
-import { refreshAccountNow } from './api'
+import { AccountRecordCounts, refreshAccountNow } from './api'
 import AccountRail from './components/AccountRail.vue'
 import AccountAvatar from './components/AccountAvatar.vue'
 import UiIcon from './components/UiIcon.vue'
@@ -62,6 +62,10 @@ const pageProps = computed(() => {
 const pageListeners = computed(() => {
   const listeners = { toast, navigate: navigateTo }
   if (tab.value === 'pan') listeners.go = onPanGo
+  if (tab.value === 'share') listeners.addImportAccount = provider => {
+    loginProvider.value = provider
+    showLogin.value = true
+  }
   if (['transfer', 'sync'].includes(tab.value)) listeners.repair = repairTask
   if (tab.value === 'settings') {
     listeners.theme = applyTheme
@@ -312,8 +316,12 @@ function providerLabel(acc) {
   return p ? p.Meta.label : providerOf(acc.user_id)
 }
 
-function remove(acc) {
-  askConfirm(`确定移除账号「${accountName(acc)}」？仅删除登录信息，本地任务与设置仍会保留。`, async () => {
+async function remove(acc) {
+  let counts
+  try { counts = await AccountRecordCounts(acc.user_id) }
+  catch { toast('未能统计本机记录。移除后部分记录可能需要单独清理。', 'warn') }
+  const details = counts ? '本机删除记录 ' + counts.deletions + ' 条、已结束的分享转存记录 ' + counts.finished + ' 条。保留待核对转存记录 ' + counts.pending + ' 条' : '本机删除记录和已结束的分享转存记录。保留待核对转存记录'
+  askConfirm(`确定移除账号「${accountName(acc)}」？将清除登录信息、目录缓存、${details}、本地任务和设置。网盘文件不受影响。`, async () => {
     try {
       await removeAccount(acc.user_id)
       if (current.value && current.value.user_id === acc.user_id) current.value = null
@@ -321,7 +329,7 @@ function remove(acc) {
       if (saved && saved.userId === acc.user_id) clearLastDriveSelection()
       refresh()
       toast('账号已移除', 'success')
-    } catch (e) { toast(String(e), 'error') }
+    } catch (e) { await refresh(); toast(String(e), 'error') }
   }, { danger: true, title: '移除账号' })
 }
 
@@ -622,8 +630,8 @@ onBeforeUnmount(() => {
       <div class="spacer"></div>
       <form class="top-search" role="search" @submit.prevent="openGlobalSearch">
         <UiIcon name="search" :size="15" />
-        <input v-model="globalQuery" aria-label="搜索网盘文件" placeholder="搜索文件…" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" />
-        <button type="submit" title="全盘搜索" aria-label="全盘搜索"><UiIcon name="chevron-right" :size="14" /></button>
+        <input v-model="globalQuery" aria-label="跨盘搜索本机缓存" placeholder="跨盘搜缓存…" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" />
+        <button type="submit" title="跨盘搜索本机缓存" aria-label="跨盘搜索本机缓存"><UiIcon name="chevron-right" :size="14" /></button>
       </form>
       <button class="icon-btn" :class="{ active: showQuickOpen }" title="快捷命令面板 (Ctrl+P)" aria-label="快捷命令面板 (Ctrl+P)" aria-keyshortcuts="Control+P Meta+P" :aria-expanded="showQuickOpen" @click="showQuickOpen = true"><UiIcon name="command" :size="16" /></button>
       <button v-if="tab === 'pan'" class="icon-btn" :class="{ active: dualPane }" :title="dualPane ? '切换单栏' : '切换双栏'" :aria-label="dualPane ? '切换单栏' : '切换双栏'" aria-keyshortcuts="Control+Backslash Meta+Backslash" :aria-pressed="dualPane" @click="dualPane = !dualPane"><UiIcon :name="dualPane ? 'columns' : 'single-pane'" :size="17" /></button>

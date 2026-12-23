@@ -2,6 +2,7 @@ package drive
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -69,7 +70,7 @@ func TestFileMetaCacheProtectsPinnedMetadataFromBrowsing(t *testing.T) {
 	for i := range 100 {
 		cache.rememberListed("user", "drive", fmt.Sprint(i), []model.File{{FileID: fmt.Sprint(i)}})
 	}
-	if got, ok := cache.Get("user", "drive", want.FileID); !ok || got != want {
+	if got, ok := cache.Get("user", "drive", want.FileID); !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("目录浏览淘汰了点击快照：%+v", got)
 	}
 	cache.rememberFile("user", "drive", model.File{FileID: "next"})

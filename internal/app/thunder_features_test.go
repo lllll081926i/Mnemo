@@ -34,12 +34,8 @@ func TestThunderQuotaTrashAndShareApplicationFlow(t *testing.T) {
 		return account.Token, nil
 	})
 	drive.SetTokenUpdater(func(userID, driveID string, fresh *model.TokenInfo) error {
-		account, err := st.GetAccount(userID)
-		if err != nil {
-			return err
-		}
-		account.Token = fresh
-		return st.SaveAccount(account)
+		_, err := st.UpdateAccountSession(userID, fresh.LoginGeneration, func(a *model.Account) { a.Token = fresh })
+		return err
 	})
 	previous := netx.TestTransportHook
 	t.Cleanup(func() { drive.SetTokenResolver(nil); drive.SetTokenUpdater(nil); netx.TestTransportHook = previous })

@@ -49,6 +49,7 @@ func init() {
 		ID:   providerID,
 		Meta: drive.GetMeta(providerID),
 		Caps: drive.NewCapabilities(providerID, map[string]bool{
+			"changeNotice":        true,
 			"versions":            true,
 			"search":              true,
 			"createShare":         true,

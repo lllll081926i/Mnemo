@@ -46,6 +46,12 @@ func (s *Store) SaveShareImport(receipt model.ShareImportReceipt) error {
 }
 
 func (s *Store) ClearShareImportsForAccount(accountID string) error {
+	return s.clearImports(accountID, false)
+}
+func (s *Store) ClearFinishedShareImportsForAccount(accountID string) error {
+	return s.clearImports(accountID, true)
+}
+func (s *Store) clearImports(accountID string, keepPending bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var receipts []model.ShareImportReceipt
@@ -54,9 +60,53 @@ func (s *Store) ClearShareImportsForAccount(accountID string) error {
 	}
 	kept := receipts[:0]
 	for _, receipt := range receipts {
-		if receipt.AccountID != accountID {
+		if receipt.AccountID != accountID || keepPending && pendingImport(receipt) {
 			kept = append(kept, receipt)
 		}
 	}
 	return s.writeJSONUnlocked(shareImportsFile, kept)
+}
+
+func pendingImport(receipt model.ShareImportReceipt) bool {
+	for _, item := range receipt.Items {
+		if item.Status != "completed" && item.Status != "failed" {
+			return true
+		}
+	}
+	return false
+}
+
+type AccountRecordCounts struct {
+	Deletions int `json:"deletions"`
+	Finished  int `json:"finished"`
+	Pending   int `json:"pending"`
+}
+
+func (s *Store) AccountRecordCounts(userID string) (counts AccountRecordCounts, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var receipts []model.ShareImportReceipt
+	if err := s.readJSON(shareImportsFile, &receipts); err != nil && !os.IsNotExist(err) {
+		return counts, err
+	}
+	var records []model.DeletionRecord
+	if err := s.readJSON(deletionsFile, &records); err != nil && !os.IsNotExist(err) {
+		return counts, err
+	}
+	for _, r := range records {
+		if r.UserID == userID {
+			counts.Deletions++
+		}
+	}
+	for _, r := range receipts {
+		if r.AccountID != userID {
+			continue
+		}
+		if pendingImport(r) {
+			counts.Pending++
+		} else {
+			counts.Finished++
+		}
+	}
+	return counts, nil
 }

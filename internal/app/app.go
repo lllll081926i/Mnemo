@@ -69,6 +69,7 @@ type App struct {
 	updateApplying bool
 
 	migrate         *migrate.Engine
+	scheduler       *syncEngineState
 	schedStop       chan struct{} // 同步调度器停止信号，由 Shutdown 关闭
 	keepAliveCancel context.CancelFunc
 	shutdownOnce    sync.Once
@@ -77,6 +78,9 @@ type App struct {
 	quitPending     bool
 	quitConfirmed   bool
 
+	changeFeeds              sync.Map
+	loginMu                  sync.Mutex
+	loginAttempts            map[string]context.CancelFunc
 	accountRefreshMu         sync.Mutex
 	accountRefreshLast       map[string]time.Time
 	accountRefreshRetryAfter map[string]time.Time
@@ -337,7 +341,17 @@ func (a *App) startup(ctx context.Context) {
 		if acc.DriveID != "" && driveID != "" && acc.DriveID != driveID {
 			return fmt.Errorf("账号驱动不匹配")
 		}
-		return st.UpdateAccountToken(userID, drive.CloneToken(token))
+		_, err = st.UpdateAccountSession(userID, token.LoginGeneration, func(current *model.Account) {
+			next := drive.CloneToken(token)
+			if current.Token.DailyDownloadDate > next.DailyDownloadDate || current.Token.DailyDownloadDate == next.DailyDownloadDate && current.Token.DailyDownloadUsed > next.DailyDownloadUsed {
+				next.DailyDownloadDate, next.DailyDownloadUsed = current.Token.DailyDownloadDate, current.Token.DailyDownloadUsed
+			}
+			if current.Token.MonthlyDownloadMonth > next.MonthlyDownloadMonth || current.Token.MonthlyDownloadMonth == next.MonthlyDownloadMonth && current.Token.MonthlyDownloadUsed > next.MonthlyDownloadUsed {
+				next.MonthlyDownloadMonth, next.MonthlyDownloadUsed = current.Token.MonthlyDownloadMonth, current.Token.MonthlyDownloadUsed
+			}
+			current.Token = next
+		})
+		return err
 	})
 	drive.SetOperationErrorHandler(a.handleDriveOperationError)
 	drive.SetUploadWarningHandler(func(userID, driveID string, issue *model.OperationIssue) {
@@ -449,6 +463,9 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) emit(name string, data any) {
 	logging.Debug("frontend event emitted", "event", name)
 	if ctx, ok := a.wailsContext(); ok {
+		if account, ok := data.(*model.Account); ok {
+			data = accountForDisplay(account)
+		}
 		runtime.EventsEmit(ctx, name, data)
 	}
 }
@@ -614,6 +631,13 @@ func (a *App) SendPan189SMS(username, validateCode string) (string, error) {
 // ProviderLogin performs a login for a provider with form config.
 func (a *App) ProviderLogin(provider string, config map[string]string) (*model.Account, error) {
 	config = maps.Clone(config)
+	attemptID := strings.TrimSpace(config["oauth_attempt_id"])
+	delete(config, "oauth_attempt_id")
+	ctx, finish, err := a.beginLogin(attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	expectedUser := strings.TrimSpace(config["reauth_user_id"])
 	delete(config, "reauth_user_id")
 	started := time.Now()
@@ -664,9 +688,12 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 	if secrets.DropboxRedirectURI != "" {
 		config["dropbox_redirect_uri"] = secrets.DropboxRedirectURI
 	}
-	tok, err := reg.Auth(context.Background(), drive.AuthRequest{
+	tok, err := reg.Auth(ctx, drive.AuthRequest{
 		Config: config,
 		Open: func(url string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			ctx, ok := a.wailsContext()
 			if !ok {
 				return errors.New("应用尚未启动，无法打开登录页面")
@@ -731,6 +758,13 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 	if err != nil {
 		return nil, err
 	}
+	if attemptID != "" {
+		a.loginMu.Lock()
+		defer a.loginMu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if expectedUser != "" {
 		if acc.UserID != expectedUser {
 			return nil, errors.New("授权返回的是另一个账号，请在授权页面选择原账号后重试")
@@ -757,7 +791,7 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 	}
 	logging.Info("provider login completed", "provider", provider, "account_id", redactID(accountID), "duration", logging.Duration(started))
 	a.emit("account:changed", acc)
-	return acc, nil
+	return accountForDisplay(acc), nil
 }
 
 // SaveMountedAccount persists a mounted storage account (webdav/s3) from the
@@ -798,7 +832,7 @@ func (a *App) SaveMountedAccount(provider string, conn model.ConnConfig) (*model
 	a.expiredAccounts.Delete(acc.UserID)
 	logging.Info("mounted account save completed", "provider", provider, "account_id", redactID(accountID), "duration", logging.Duration(started))
 	a.emit("account:changed", acc)
-	return acc, nil
+	return accountForDisplay(acc), nil
 }
 
 // ReconnectMountedAccount 用新凭据验证原挂载，不修改连接目标和账号标识。
@@ -844,7 +878,7 @@ func (a *App) finishReauthorization(account *model.Account) *model.Account {
 	a.expiredAccounts.Delete(account.UserID)
 	a.markAccountRefreshSuccess(account.UserID)
 	a.emit("account:changed", account)
-	return account
+	return accountForDisplay(account)
 }
 
 // RenameMountedAccount changes only the local display name of a WebDAV/S3
@@ -882,7 +916,7 @@ func (a *App) RenameMountedAccount(userID, name string) (*model.Account, error) 
 	}
 	a.emit("account:changed", updated)
 	logging.Info("mounted account renamed", "provider", provider, "account_id", redactID(acc.UserID))
-	return updated, nil
+	return accountForDisplay(updated), nil
 }
 
 // SetAccountCustomMeta saves custom display name and custom icon for any cloud account.
@@ -898,7 +932,7 @@ func (a *App) SetAccountCustomMeta(userID, customName, customIcon string) (*mode
 	}
 	a.emit("account:changed", updated)
 	logging.Info("account custom meta updated", "account_id", redactID(userID))
-	return updated, nil
+	return accountForDisplay(updated), nil
 }
 
 // ValidateMountedConnection tests a mounted storage connection (webdav/s3)
@@ -967,6 +1001,25 @@ func normalizedDriveID(provider, accountID, preferred string) string {
 	return model.BuildDriveID(provider, accountID)
 }
 
+// 仅将展示资料传给界面，连接凭据留在驱动层。
+func accountForDisplay(account *model.Account) *model.Account {
+	if account == nil || account.Token == nil {
+		return account
+	}
+	out := *account
+	t := account.Token
+	out.Token = &model.TokenInfo{
+		TokenFrom: t.TokenFrom, ProviderAccountID: t.ProviderAccountID, UserID: t.UserID, UserName: t.UserName, NickName: t.NickName, Name: t.Name, Avatar: t.Avatar,
+		ProviderDriveType: t.ProviderDriveType, DefaultDriveID: t.DefaultDriveID, ResourceDriveID: t.ResourceDriveID, BackupDriveID: t.BackupDriveID,
+		TotalSize: t.TotalSize, UsedSize: t.UsedSize, FreeSize: t.FreeSize, QuotaUnlimited: t.QuotaUnlimited,
+		VIPName: t.VIPName, VIPExpire: t.VIPExpire, VIPIcon: t.VIPIcon,
+	}
+	if t.Conn != nil {
+		out.Token.Conn = &model.ConnConfig{Name: t.Conn.Name, Endpoint: t.Conn.Endpoint, AuthType: t.Conn.AuthType}
+	}
+	return &out
+}
+
 // ListAccounts returns all accounts.
 func (a *App) ListAccounts() []*model.Account {
 	st, err := a.storeOrError()
@@ -977,10 +1030,11 @@ func (a *App) ListAccounts() []*model.Account {
 	if err != nil {
 		return nil
 	}
-	for _, acc := range list {
+	for i, acc := range list {
 		syncAccountUsage(acc)
 		snapshot := drive.CapabilitiesForAccount(acc)
 		acc.CapabilityOverrides, acc.CapabilityStates = snapshot.Overrides, snapshot.States
+		list[i] = accountForDisplay(acc)
 	}
 	logging.Debug("accounts listed", "count", len(list))
 	return list
@@ -1078,7 +1132,12 @@ func (a *App) recordAccountDownloadBytes(userID string, delta int64, limitHit bo
 		}
 	}
 	syncAccountUsage(acc)
-	if err := st.SaveAccount(acc); err != nil {
+	acc, err = st.UpdateAccountSession(userID, acc.Token.LoginGeneration, func(current *model.Account) {
+		current.Token.DailyDownloadDate, current.Token.DailyDownloadUsed, current.Token.DailyDownloadLimit = acc.Token.DailyDownloadDate, acc.Token.DailyDownloadUsed, acc.Token.DailyDownloadLimit
+		current.Token.MonthlyDownloadMonth, current.Token.MonthlyDownloadUsed, current.Token.MonthlyDownloadLimit = acc.Token.MonthlyDownloadMonth, acc.Token.MonthlyDownloadUsed, acc.Token.MonthlyDownloadLimit
+		syncAccountUsage(current)
+	})
+	if err != nil {
 		logging.Warn("download quota persistence failed", "account_id", redactID(userID), "error", err)
 		return
 	}
@@ -1292,7 +1351,8 @@ func (a *App) markAccountRefreshFailure(userID string, err error) {
 // provider, persists the updated token, and returns the refreshed account.
 // The frontend calls this during startup or an explicit user refresh.
 func (a *App) RefreshAccount(userID string) (*model.Account, error) {
-	return a.refreshAccount(context.Background(), userID, true)
+	account, err := a.refreshAccount(a.appContext(), userID, true)
+	return accountForDisplay(account), err
 }
 
 // refreshAccount 执行一次账号刷新。只有驱动明确返回 ErrUnauthorized 时才会
@@ -1310,11 +1370,18 @@ func (a *App) refreshAccount(ctx context.Context, userID string, removeOnUnautho
 	}
 	syncAccountUsage(acc)
 	if a.accountRefreshCached(userID) {
+		if acc.Usage != nil && (acc.Usage.Status == "rate_limited" || acc.Usage.Status == "error") {
+			return acc, errors.New("账号检查失败，正在等待重试")
+		}
 		return acc, nil
 	}
-	value, err, _ := a.accountRefreshGroup.Do(userID, func() (any, error) {
+	if acc.Token == nil {
+		return nil, errors.New("账号缺少凭据")
+	}
+	generation := acc.Token.LoginGeneration
+	value, err, _ := a.accountRefreshGroup.Do(fmt.Sprintf("%s:%d", userID, generation), func() (any, error) {
 		current, getErr := st.GetAccount(userID)
-		if getErr != nil || current == nil {
+		if getErr != nil || current == nil || current.Token == nil || current.Token.LoginGeneration != generation {
 			return nil, fmt.Errorf("账号不存在")
 		}
 		if a.accountRefreshCached(userID) {
@@ -1322,28 +1389,25 @@ func (a *App) refreshAccount(ctx context.Context, userID string, removeOnUnautho
 			return current, nil
 		}
 		tok, refreshErr := drive.RefreshAccountContext(ctx, userID, current.DriveID)
+		latest, lookupErr := st.GetAccount(userID)
+		if lookupErr != nil || latest.Token == nil || latest.Token.LoginGeneration != generation {
+			return nil, errors.New("账号已移除或重新登录，已忽略旧的刷新结果")
+		}
 		if refreshErr != nil {
 			if removeOnUnauthorized && errors.Is(refreshErr, drive.ErrUnauthorized) {
 				a.handleDriveOperationError(userID, current.DriveID, refreshErr)
 				return nil, fmt.Errorf("网盘登录凭据已失效，账号和任务已保留，请重新授权: %w", refreshErr)
 			}
 			a.markAccountRefreshFailure(userID, refreshErr)
-			// The provider layer may already have persisted a rotated token even
-			// when a later quota request failed. Re-read before saving display
-			// status so a stale account object cannot overwrite that token.
-			if latest, latestErr := st.GetAccount(userID); latestErr == nil && latest != nil {
-				current = latest
-			}
-			markQuotaRefreshFailure(current, refreshErr)
-			if saveErr := st.SaveAccount(current); saveErr != nil {
-				logging.Warn("account refresh failure status persistence failed", "account_id", redactID(userID), "error", saveErr)
+			current, saveErr := st.UpdateAccountSession(userID, generation, func(account *model.Account) { markQuotaRefreshFailure(account, refreshErr) })
+			if saveErr != nil {
+				return nil, errors.Join(refreshErr, saveErr)
 			}
 			a.emit("account:changed", current)
 			logging.Warn("account refresh failed", "account_id", redactID(userID), "error", refreshErr, "duration", logging.Duration(started))
 			return current, refreshErr
 		}
 		if tok != nil {
-			current.Token = tok
 			provider := tok.TokenFrom
 			if provider == "" {
 				provider = model.ResolveProviderFromUserID(current.UserID)
@@ -1354,13 +1418,17 @@ func (a *App) refreshAccount(ctx context.Context, userID string, removeOnUnautho
 			}
 			current.DriveID = normalizedDriveID(provider, accountID, tok.DefaultDriveID)
 		}
-		markQuotaRefreshSuccess(current)
-		current.AuthState = ""
-		a.expiredAccounts.Delete(userID)
-		if saveErr := st.SaveAccount(current); saveErr != nil {
-			logging.Error("refreshed account persistence failed", "account_id", redactID(userID), "error", saveErr)
-			return current, fmt.Errorf("保存账号失败: %w", saveErr)
+		current, saveErr := st.UpdateAccountSession(userID, generation, func(account *model.Account) {
+			if tok != nil && account.Token.AccessToken == tok.AccessToken && account.Token.RefreshToken == tok.RefreshToken {
+				account.DriveID = current.DriveID
+			}
+			markQuotaRefreshSuccess(account)
+			account.AuthState = ""
+		})
+		if saveErr != nil {
+			return nil, fmt.Errorf("保存账号失败: %w", saveErr)
 		}
+		a.expiredAccounts.Delete(userID)
 		a.markAccountRefreshSuccess(userID)
 		a.emit("account:changed", current)
 		return current, nil
@@ -1380,12 +1448,32 @@ func (a *App) refreshAccount(ctx context.Context, userID string, removeOnUnautho
 func (a *App) RefreshAccountNow(userID string) (*model.Account, error) {
 	now := time.Now()
 	a.accountRefreshMu.Lock()
-	last := a.accountRefreshLast[userID]
-	if last.IsZero() || now.Sub(last) >= accountRefreshManualGap {
-		delete(a.accountRefreshLast, userID)
+	if until := a.accountRefreshRetryAfter[userID]; now.Before(until) {
+		a.accountRefreshMu.Unlock()
+		reason := "上次检查失败"
+		if st, err := a.storeOrError(); err == nil {
+			if acc, err := st.GetAccount(userID); err == nil && acc.Usage != nil && acc.Usage.Status == "rate_limited" {
+				reason = "上次检查受到限流"
+			}
+		}
+		return nil, fmt.Errorf("%s，当前处于请求冷却期，请在 %s 后重试", reason, until.Format("01-02 15:04:05"))
 	}
+	last := a.accountRefreshLast[userID]
+	if !last.IsZero() && now.Sub(last) < accountRefreshManualGap {
+		a.accountRefreshMu.Unlock()
+		return nil, fmt.Errorf("最近一次检查已完成，请在 %s 后重试", last.Add(accountRefreshManualGap).Format("15:04:05"))
+	}
+	delete(a.accountRefreshLast, userID)
 	a.accountRefreshMu.Unlock()
 	return a.RefreshAccount(userID)
+}
+
+func (a *App) AccountRecordCounts(userID string) (store.AccountRecordCounts, error) {
+	st, err := a.storeOrError()
+	if err != nil {
+		return store.AccountRecordCounts{}, err
+	}
+	return st.AccountRecordCounts(userID)
 }
 
 // RemoveAccount deletes an account.
@@ -1404,15 +1492,16 @@ func (a *App) RemoveAccount(userID string) error {
 		logging.Warn("account removal failed", "account_id", redactID(userID), "error", err)
 		return err
 	}
+	var cleanupErrors []error
 	if err := st.DeleteDirectoryCachesForAccount(userID); err != nil {
+		cleanupErrors = append(cleanupErrors, err)
 		logging.Warn("removed account cache cleanup failed", "account_id", redactID(userID), "error", err)
 	}
-	var cleanupErrors []error
 	if err := st.ClearDeletionRecordsForAccount(userID); err != nil {
 		logging.Warn("removed account deletion history cleanup failed", "account_id", redactID(userID), "error", err)
 		cleanupErrors = append(cleanupErrors, err)
 	}
-	if err := st.ClearShareImportsForAccount(userID); err != nil {
+	if err := st.ClearFinishedShareImportsForAccount(userID); err != nil {
 		logging.Warn("removed account share import cleanup failed", "account_id", redactID(userID), "error", err)
 		cleanupErrors = append(cleanupErrors, err)
 	}
@@ -1421,9 +1510,18 @@ func (a *App) RemoveAccount(userID string) error {
 	delete(a.accountRefreshRetryAfter, userID)
 	a.accountRefreshMu.Unlock()
 	a.expiredAccounts.Delete(userID)
+	a.changeFeeds.Range(func(key, _ any) bool {
+		if key.(changeKey).user == userID {
+			a.changeFeeds.Delete(key)
+		}
+		return true
+	})
 	a.emit("account:changed", map[string]string{"removed": userID})
 	logging.Info("account removal completed", "account_id", redactID(userID))
-	return errors.Join(cleanupErrors...)
+	if len(cleanupErrors) > 0 {
+		return fmt.Errorf("账号已移除，部分本地记录未清理: %w", errors.Join(cleanupErrors...))
+	}
+	return nil
 }
 
 // handleDriveOperationError preserves account identity, download/upload
@@ -1452,8 +1550,12 @@ func (a *App) handleDriveOperationError(userID, driveID string, operationErr err
 		logging.Warn("expired account drive mismatch", "account_id", redactID(userID))
 		return
 	}
-	account.AuthState = "reauth_required"
-	if err := st.SaveAccount(account); err != nil {
+	if account.Token == nil {
+		a.expiredAccounts.Delete(userID)
+		return
+	}
+	account, err = st.UpdateAccountSession(userID, account.Token.LoginGeneration, func(current *model.Account) { current.AuthState = "reauth_required" })
+	if err != nil {
 		a.expiredAccounts.Delete(userID)
 		logging.Warn("expired account status persistence failed", "account_id", redactID(userID), "error", err)
 		return
@@ -1783,18 +1885,20 @@ func (a *App) CancelDownload(id string) {
 	}
 }
 
-// RemoveDownload hard-deletes a task record immediately (删除即从列表移除).
-func (a *App) RemoveDownload(id string) {
+// RemoveDownload 移除独立记录或整组文件夹下载。
+func (a *App) RemoveDownload(id string) error {
 	if dl := a.downloadManager(); dl != nil {
-		dl.Remove(id)
+		return dl.Remove(id)
 	}
+	return errors.New("下载服务尚未就绪")
 }
 
-// PrioritizeDownload boosts one task: pauses others so it gets full bandwidth.
-func (a *App) PrioritizeDownload(id string) {
+// PrioritizeDownload 返回本次实际暂停的独立任务数量。
+func (a *App) PrioritizeDownload(id string) int {
 	if dl := a.downloadManager(); dl != nil {
-		dl.Prioritize(id)
+		return dl.Prioritize(id)
 	}
+	return -1
 }
 
 // ClearDownloads removes finished tasks.

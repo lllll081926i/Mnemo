@@ -11,7 +11,7 @@ func ConditionalCapabilities(caps Capabilities, reason string, requires ...strin
 	encoded, _ := json.Marshal(caps)
 	values := map[string]any{}
 	_ = json.Unmarshal(encoded, &values)
-	for _, operation := range []string{"download", "upload", "createFolder", "createTextFile", "createDateFolder", "rename", "move", "copy", "permanentDelete", "trashView", "trashRestore", "trashPurge", "trashClear", "createShare", "importShare", "manageCreatedShares", "cancelCreatedShares", "editCreatedShares", "offlineDownload", "search", "favorite", "quickTransfer", "cloudVideoPreview"} {
+	for _, operation := range []string{"versions", "changeNotice", "export", "download", "upload", "createFolder", "createTextFile", "createDateFolder", "rename", "move", "copy", "permanentDelete", "trashView", "trashRestore", "trashPurge", "trashClear", "createShare", "importShare", "manageCreatedShares", "cancelCreatedShares", "editCreatedShares", "offlineDownload", "search", "favorite", "quickTransfer", "cloudVideoPreview"} {
 		if enabled, ok := values[operation].(bool); ok && enabled {
 			snapshot.States[operation] = model.CapabilityState{State: "conditional", Reason: reason, Requires: append([]string(nil), requires...)}
 		}

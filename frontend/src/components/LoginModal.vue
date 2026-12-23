@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { login, saveMounted, reconnectMounted, accountName, validateMountedConnection, validateMountedWrite, setAccountCustomMeta, SendGuangyaSms, SendPan139SMS, SendPan189SMS, SendThunderSMS, providerIconUrl, OpenBrowser, onEvent, ClosePikPakCaptcha, ShowPikPakCaptcha, ShowThunderVerification, CancelThunderLogin } from '../api'
+import { CancelProviderLogin, login, saveMounted, reconnectMounted, accountName, validateMountedConnection, validateMountedWrite, setAccountCustomMeta, SendGuangyaSms, SendPan139SMS, SendPan189SMS, SendThunderSMS, providerIconUrl, OpenBrowser, onEvent, ClosePikPakCaptcha, ShowPikPakCaptcha, ShowThunderVerification, CancelThunderLogin } from '../api'
 import UiIcon from './UiIcon.vue'
 import UiSelect from './UiSelect.vue'
 import Modal from './Modal.vue'
@@ -341,7 +341,15 @@ function closePikPakCaptchaSession() {
   return close
 }
 
+let oauthAttempt = ''
+function cancelOAuth() {
+  if (!oauthAttempt) return
+  const id = oauthAttempt
+  oauthAttempt = ''
+  void CancelProviderLogin(id).catch(() => {})
+}
 watch(providerId, (v, previous) => {
+  cancelOAuth()
   resetThunderVerification()
   info('login', 'login provider selected', { provider: v, previous_provider: previous || '' })
   localStorage.setItem('login_provider', v)
@@ -404,6 +412,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
 	debug('login', 'login modal unmounted')
   loginModalDisposed = true
+  cancelOAuth()
   resetThunderVerification()
   offThunderVerification?.()
   providerListObserver?.disconnect()
@@ -794,7 +803,8 @@ async function submit() {
         await setAccountCustomMeta(created.user_id, created.custom_name || '', iconFile).catch(() => {})
       }
     } else {
-      await login(attemptProvider, { ...form.value, ...(props.reauthAccount ? { reauth_user_id: props.reauthAccount.user_id } : {}) })
+      if (attemptOAuth) oauthAttempt = crypto.randomUUID()
+      await login(attemptProvider, { ...form.value, ...(attemptOAuth ? { oauth_attempt_id: oauthAttempt } : {}), ...(props.reauthAccount ? { reauth_user_id: props.reauthAccount.user_id } : {}) })
     }
     if (loginModalDisposed || providerId.value !== attemptProvider) return
     const successMessage = props.reauthAccount ? '原账号已重新登录' : attemptOAuth
@@ -806,6 +816,7 @@ async function submit() {
 		info('login', 'login form submit completed', { provider: attemptProvider })
     emit('close')
   } catch (e) {
+    if (attemptOAuth && (loginModalDisposed || providerId.value !== attemptProvider)) return
     if (attemptProvider === 'thunder' && (loginModalDisposed || providerId.value !== attemptProvider)) {
       const message = String(e)
       const attemptID = message.match(/\nattempt=(\S+)/)?.[1] || ''
@@ -839,6 +850,7 @@ async function submit() {
 			error('login', 'login error handler failed', { provider: attemptProvider, error: formatErrorText(handlerError) })
     }
   } finally {
+    if (attemptOAuth) oauthAttempt = ''
     busy.value = false
     captchaSubmitting.value = false
     if (pendingThunderVerification) {

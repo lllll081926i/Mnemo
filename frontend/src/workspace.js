@@ -21,6 +21,9 @@ export function parseShareText(text) {
   const raw = String(text || '')
   const domains = {
     pikpak: ['mypikpak.com', 'mypikpak.net', 'pikpak.me'],
+    guangya: ['guangyapan.com'],
+    pan189: ['cloud.189.cn'],
+    thunder: ['pan.xunlei.com'],
     aliopen: ['alipan.com', 'aliyundrive.com'],
     pan123: ['123pan.com', '123pan.cn', '123684.com', '123865.com', '123912.com'],
   }
@@ -37,6 +40,7 @@ export function parseShareText(text) {
     const restText = raw.replace(match[0], ' ')
     const code = restText.match(/(?:提取码|访问码|密码|code)\s*[:：=]?\s*([a-z0-9]{4,8})/i)
     const queryPwd = url.searchParams.get('pwd')
+      || url.searchParams.get('code')
       || url.searchParams.get('password')
       || url.searchParams.get('p')
       || url.searchParams.get('SharePwd')
@@ -75,6 +79,8 @@ function rawErrorText(error) {
 export function driveErrorNotice(error, action = '网盘操作') {
   const text = rawErrorText(error)
   const normalized = text.toLowerCase()
+  const retry = text.match(/(?:上次检查受到限流|上次检查失败)，当前处于请求冷却期，请在 [\d: -]+ 后重试|最近一次检查已完成，请在 [\d:]+ 后重试/)
+  if (retry) return { category: 'cooldown', type: 'info', message: retry[0] }
   if (/授权服务.*不可用|deleted_client|invalid_client/.test(normalized)) {
     return { category: 'service', type: 'error', message: '授权服务暂不可用，请等待恢复或配置可信的自建授权服务' }
   }
@@ -131,6 +137,12 @@ export function dispatchDriveNotice(notice) {
 export function recordAccountHealth(userId, error = null) {
   if (!userId) return
   const notice = error ? driveErrorNotice(error, '检查账号') : null
+  if (notice?.category === 'cooldown') {
+    const previous = accountHealth[userId]
+    const status = notice.message.includes('限流') ? 'limited' : notice.message.includes('失败') ? 'error' : previous?.status || 'ok'
+    accountHealth[userId] = { status, message: notice.message, checkedAt: previous?.checkedAt }
+    return
+  }
   const confirmedExpiry = error && /账号已从本机移除|账号和任务已保留|需要重新授权/.test(rawErrorText(error))
   const ambiguousAuth = notice?.category === 'auth' && !confirmedExpiry
   const message = ambiguousAuth ? '账号检查暂时失败，请稍后重试' : notice?.message || ''
