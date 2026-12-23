@@ -11,34 +11,37 @@ type RequestAuthenticator func(*http.Request) error
 // Field JSON keys intentionally mirror the legacy Electron model so the
 // UI layer can reuse shapes without comment.
 type File struct {
-	DriveID         string `json:"drive_id"`
-	FileID          string `json:"file_id"`
-	ParentFileID    string `json:"parent_file_id"`
-	Name            string `json:"name"`
-	NameSearch      string `json:"namesearch"`
-	Path            string `json:"path,omitempty"`
-	Ext             string `json:"ext"`
-	MimeType        string `json:"mime_type"`
-	MimeExtension   string `json:"mime_extension"`
-	Category        string `json:"category"`
-	Icon            string `json:"icon"`
-	FileCount       int64  `json:"file_count,omitempty"`
-	Size            int64  `json:"size"`
-	SizeStr         string `json:"sizeStr"`
-	Time            int64  `json:"time"`
-	TimeStr         string `json:"timeStr"`
-	Starred         bool   `json:"starred"`
-	IsDir           bool   `json:"isDir"`
-	Thumbnail       string `json:"thumbnail"`
-	PunishFlag      int    `json:"punish_flag,omitempty"`
-	FromShareID     string `json:"from_share_id,omitempty"`
-	Description     string `json:"description"`
-	ContentHash     string `json:"content_hash,omitempty"`
-	ContentHashName string `json:"content_hash_name,omitempty"`
-	CRC64Hash       string `json:"crc64_hash,omitempty"`
-	AlbumID         string `json:"album_id,omitempty"`
-	CompilationID   string `json:"compilation_id,omitempty"`
-	DownloadURL     string `json:"download_url,omitempty"`
+	DriveID         string   `json:"drive_id"`
+	FileID          string   `json:"file_id"`
+	ParentFileID    string   `json:"parent_file_id"`
+	Name            string   `json:"name"`
+	NameSearch      string   `json:"namesearch"`
+	Path            string   `json:"path,omitempty"`
+	Ext             string   `json:"ext"`
+	MimeType        string   `json:"mime_type"`
+	CopyBlocked     bool     `json:"copy_blocked,omitempty"`
+	CopySingleOnly  bool     `json:"copy_single_only,omitempty"`
+	ExportFormats   []string `json:"export_formats,omitempty"`
+	MimeExtension   string   `json:"mime_extension"`
+	Category        string   `json:"category"`
+	Icon            string   `json:"icon"`
+	FileCount       int64    `json:"file_count,omitempty"`
+	Size            int64    `json:"size"`
+	SizeStr         string   `json:"sizeStr"`
+	Time            int64    `json:"time"`
+	TimeStr         string   `json:"timeStr"`
+	Starred         bool     `json:"starred"`
+	IsDir           bool     `json:"isDir"`
+	Thumbnail       string   `json:"thumbnail"`
+	PunishFlag      int      `json:"punish_flag,omitempty"`
+	FromShareID     string   `json:"from_share_id,omitempty"`
+	Description     string   `json:"description"`
+	ContentHash     string   `json:"content_hash,omitempty"`
+	ContentHashName string   `json:"content_hash_name,omitempty"`
+	CRC64Hash       string   `json:"crc64_hash,omitempty"`
+	AlbumID         string   `json:"album_id,omitempty"`
+	CompilationID   string   `json:"compilation_id,omitempty"`
+	DownloadURL     string   `json:"download_url,omitempty"`
 
 	MediaWidth      int    `json:"media_width,omitempty"`
 	MediaHeight     int    `json:"media_height,omitempty"`

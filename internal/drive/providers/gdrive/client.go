@@ -24,7 +24,7 @@ const (
 	defaultRefreshURL = "https://api.oplist.org/googleui/renewapi"
 	folderMIME        = "application/vnd.google-apps.folder"
 	shortcutMIME      = "application/vnd.google-apps.shortcut"
-	fileFields        = "id,name,mimeType,size,parents,driveId,modifiedTime,createdTime,md5Checksum,sha1Checksum,sha256Checksum,starred,trashed,webViewLink,capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey),resourceKey"
+	fileFields        = "id,name,mimeType,size,parents,driveId,modifiedTime,createdTime,md5Checksum,sha1Checksum,sha256Checksum,starred,trashed,webViewLink,capabilities(canDownload,canCopy,canAddChildren),shortcutDetails(targetId,targetMimeType,targetResourceKey),resourceKey"
 )
 
 type client struct {
@@ -174,6 +174,8 @@ func (e *apiError) Error() string {
 			return "Google Drive 请求额度已达上限，请稍后重试"
 		case "downloadQuotaExceeded":
 			return "Google Drive 此文件的下载额度已达上限，请稍后重试"
+		case "exportSizeLimitExceeded":
+			return "Google Drive 导出结果超过 10 MB，请通过网页打开"
 		default:
 			return "Google Drive 权限不足，无法完成此操作，请检查文件权限或组织策略"
 		}
@@ -216,6 +218,10 @@ func trustedGoogleURL(raw string) bool {
 
 // exchange 不记录携带令牌的地址；401 只刷新并重放一次，不盲重试写请求。
 func (cl *client) exchange(ctx context.Context, method, target string, body []byte, headers http.Header, upload bool) (int, http.Header, []byte, error) {
+	return cl.exchangeLimited(ctx, method, target, body, headers, upload, 8<<20)
+}
+
+func (cl *client) exchangeLimited(ctx context.Context, method, target string, body []byte, headers http.Header, upload bool, limit int64) (int, http.Header, []byte, error) {
 	if !trustedGoogleURL(target) {
 		return 0, nil, nil, errors.New("Google Drive 返回了无效的请求或上传会话地址")
 	}
@@ -249,8 +255,11 @@ func (cl *client) exchange(ctx context.Context, method, target string, body []by
 		if err != nil {
 			return 0, nil, nil, safeNetworkError(ctx, "Google Drive 请求")
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
+		if int64(len(data)) > limit {
+			return resp.StatusCode, resp.Header, nil, fmt.Errorf("Google Drive 响应超过 %d MB 限制", limit>>20)
+		}
 		if readErr != nil {
 			return resp.StatusCode, resp.Header, nil, safeNetworkError(ctx, "读取 Google Drive 响应")
 		}
@@ -310,7 +319,9 @@ type item struct {
 	WebURL       string   `json:"webViewLink"`
 	ResourceKey  string   `json:"resourceKey"`
 	Capabilities struct {
-		CanDownload *bool `json:"canDownload"`
+		CanDownload    *bool `json:"canDownload"`
+		CanCopy        bool  `json:"canCopy"`
+		CanAddChildren bool  `json:"canAddChildren"`
 	} `json:"capabilities"`
 	Shortcut *struct {
 		TargetID    string `json:"targetId"`

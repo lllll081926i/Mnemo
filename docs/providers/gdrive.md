@@ -35,8 +35,9 @@
 
 ## 限制与验收边界
 
-- Google 原生 Docs、Sheets、Slides 当前提供网页打开；未实现导出下载。不把缺失大小当作零字节成功。
-- 同盘复制、分享、离线下载、哈希秒传暂不开放；Google 返回 MD5 不表示存在哈希秒传协议。
+- Google 原生 Docs、Sheets、Slides 可在允许下载时导出为对应的 Office 格式或 PDF。[Google 导出接口](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export)将结果限制为 10 MB。超过上限请在网页中处理。
+- 单次仅复制一个有复制权限的普通文件。文件夹、快捷方式和原生文档使用不同的权限或目标语义，暂不开放复制。
+- 分享、离线下载、哈希秒传暂不开放。Google 返回 MD5 不表示存在哈希秒传协议。
 - 共享盘需账号拥有相应权限；列表不完整、分页游标循环会报错，不返回部分结果假装成功。
 - 文件列表与传输仍需能够访问 Google 官方 API。OpenList 在线接口只中转令牌。
 - 已有模拟协议测试不代表真实账号验收。真实浏览器授权、有效令牌刷新和真实网盘读写仍待有效 OAuth 服务与账号验证。

@@ -7,6 +7,7 @@ export function sameSpace(source, target) {
 export function transferProblem(source, target, providers, moving = false) {
   if (!source?.account || !target?.account || !source.files?.length || target.mode !== 'list') return '请选择文件，并打开目标目录'
   if (sameSpace(source, target)) {
+    if (!moving && source.files.some(file => file.copy_blocked || (source.files.length > 1 && file.copy_single_only))) return '选中的项目不支持同盘复制，请选择可复制的单个普通文件'
     if (source.dirId === target.dirId || source.files.some(file => file.parent_file_id === target.dirId)) return '来源与目标目录相同'
     if (source.files.some(file => file.isDir && (file.file_id === target.dirId || target.path?.some(part => part.id === file.file_id) || (file.file_id.startsWith('/') && target.dirId.startsWith(file.file_id.replace(/\/$/, '') + '/'))))) return '不能移动或复制到自身及其子目录'
     if (!capsOf(source.account, providers)[moving ? 'move' : 'copy']) return moving ? '该网盘不支持盘内移动' : '该网盘不支持盘内复制'

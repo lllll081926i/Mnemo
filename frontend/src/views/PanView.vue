@@ -7,7 +7,7 @@ import {
   formatBytes, formatTime, formatTimeParts, iconOf, extOf, openKindOf, copyText,
   capsOf, providerMetaOf, providerOf, accountName, providerIconUrl, GetDirectoryCache, SaveDirectoryCache, DeleteDirectoryCache, OpenBrowser,
   openTrashWebsite as openTrashWebsiteApi, listDeletionHistory, restoreDeletionHistory, previewEnterpriseTrash, clearDeletionHistory,
-  openPreviewWindow, onEvent,
+  openPreviewWindow, onEvent, ExportFile, openCloudEditor,
 } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import DropdownBtn from '../components/DropdownBtn.vue'
@@ -628,7 +628,6 @@ const virtualScrollTop = ref(0)
 const virtualViewportHeight = ref(0)
 const gridColumnCount = ref(1)
 let listResizeFrame = 0
-let scrollMemoryTimer = null
 const gridRowPitch = ref(168)
 const gridRowGap = ref(8)
 let listResizeObserver = null
@@ -682,13 +681,9 @@ function onListScroll(e) {
   const top = el.scrollTop
   if (virtualScrollTop.value !== top) virtualScrollTop.value = top
   const key = listScrollKey
-  // 防抖写入滚动记忆 Map，避免高频滚动事件反复 delete/set
-  clearTimeout(scrollMemoryTimer)
-  scrollMemoryTimer = setTimeout(() => {
-    scrollMemory.delete(key)
-    scrollMemory.set(key, top)
-    if (scrollMemory.size > SCROLL_MEMORY_MAX) scrollMemory.delete(scrollMemory.keys().next().value)
-  }, 100)
+  // 切换视图前同步保存位置，避免切换后丢失最后一次滚动。
+  scrollMemory.set(key, top)
+  if (scrollMemory.size > SCROLL_MEMORY_MAX) scrollMemory.delete(scrollMemory.keys().next().value)
 }
 
 async function load(id, options = {}) {
@@ -1653,6 +1648,37 @@ function onSelectionPick(action) {
   else if (action === 'invert') invertSel()
 }
 
+function supportsCopy(items) {
+  return caps.value.copy && !items.some(file => file.copy_blocked || (items.length > 1 && file.copy_single_only))
+}
+function exportable(file) {
+  return !!(caps.value.export && file?.export_formats?.length && !file.isDir)
+}
+const exportSelection = computed(() => selectedCount.value === 1 && exportable(selected.value[0]))
+const exportFormat = ref('')
+function openExport(file) {
+  if (!exportable(file) || mode.value === 'trash') return
+  modalFile.value = file
+  exportFormat.value = file.export_formats[0]
+  modal.value = 'export'
+}
+async function openExportSource() {
+  try { await openCloudEditor(uid.value, did.value, modalFile.value.file_id) }
+  catch (cause) { emit('toast', `无法打开网页编辑器：${String(cause)}`, 'error') }
+}
+async function exportDocument() {
+  if (modalBusy.value || !exportable(modalFile.value)) return
+  const file = modalFile.value
+  modalBusy.value = true
+  try {
+    const path = await ExportFile(uid.value, did.value, file.file_id, exportFormat.value)
+    if (!path || modalFile.value !== file || modal.value !== 'export') return
+    modal.value = null
+    emit('toast', `文档已导出到 ${path}`, 'success')
+  } catch (failure) {
+    emit('toast', `导出失败：${String(failure)}`, 'error')
+  } finally { modalBusy.value = false }
+}
 const selectedMoreItems = computed(() => [
   props.dual && caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
   props.dual && caps.value.rename && { icon: 'pencil', label: '重命名', action: 'rename' },
@@ -1707,6 +1733,7 @@ function openMigrateSelected() {
 async function openFile(file) {
   if (mode.value === 'trash') { emit('toast', '回收站中的文件无法打开', 'error'); return }
   if (file.isDir) { openDir(file); return }
+  if (exportable(file)) { openExport(file); return }
   const kind = openKindOf(file, caps.value)
   if (kind === 'download') {
     askConfirm(`“${file.name}”暂不支持在线预览，是否下载到本地查看？`, () => doDownload([file]), { okText: '下载', title: '暂不支持预览' })
@@ -1778,6 +1805,11 @@ async function run(fn, okMsg, opts = {}) {
 // 下载：直接入队，停留当前页 + toast，不弹确认框、不跳转传输页
 async function doDownload(list, skipExisting = false) {
   const targets = uniqueFileSelection(list || selected.value)
+  if (targets.some(exportable)) {
+    if (targets.length === 1) openExport(targets[0])
+    else emit('toast', '选区包含需要单独导出的原生文档，请分别操作', 'warn')
+    return
+  }
   if (!targets.length) { emit('toast', '请选择要下载的文件或文件夹', 'error'); return }
   if (running) { emit('toast', '上一操作仍在进行，请稍候', 'info'); return }
   running = true
@@ -1860,7 +1892,7 @@ function onCtx(e, file) {
   }
   const list = [
     files.length > 1 && { header: `已选 ${files.length} 项` },
-    caps.value.download && { icon: 'download', label: '下载', action: 'download' },
+    files.length === 1 && exportable(file) ? { icon: 'download', label: '导出为…', action: 'export' } : caps.value.download && { icon: 'download', label: '下载', action: 'download' },
     caps.value.download && targets(file).some(item => item.isDir) && { icon: 'download', label: '下载（跳过同名文件夹）', action: 'download-skip' },
     caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
     { icon: 'star', label: removingFavorites(file) ? '移出收藏' : '加入收藏', action: 'fav' },
@@ -1869,7 +1901,7 @@ function onCtx(e, file) {
     mode.value === 'list' && { icon: 'move', label: '剪切到剪贴板', action: 'clipboard-cut' },
     mode.value === 'list' && fileClipboard.value && { icon: 'copy', label: '粘贴到当前目录', action: 'clipboard-paste' },
     caps.value.move && { icon: 'move', label: '移动到…', action: 'move' },
-    caps.value.copy && { icon: 'copy', label: '复制到…', action: 'copy' },
+    supportsCopy(files) && { icon: 'copy', label: '复制到…', action: 'copy' },
     canMigrate.value && { icon: 'migrate', label: '迁移到其他网盘…', action: 'migrate' },
     caps.value.rename && selected.value.length === 1 && { icon: 'pencil', label: '重命名', action: 'rename' },
     caps.value.rename && selected.value.length > 1 && { icon: 'pencil', label: `批量重命名 (${selected.value.length})`, action: 'renamemulti' },
@@ -1895,6 +1927,7 @@ function onMenuSelect(action) {
       if (treeSelected.value === file.file_id || dirId.value === file.file_id) load(file.file_id)
       break
     }
+    case 'export': openExport(file); break
     case 'download': doDownload(list); break
     case 'download-skip': doDownload(list, true); break
     case 'clipboard-copy': copyToFileClipboard(false, list); break
@@ -2689,7 +2722,6 @@ onBeforeUnmount(() => {
   stopUploadCompleted?.()
   deactivatePage()
   clearTimeout(hoverTimer)
-  clearTimeout(scrollMemoryTimer)
   if (listResizeFrame) cancelAnimationFrame(listResizeFrame)
   listResizeFrame = 0
   listResizeObserver?.disconnect()
@@ -2907,12 +2939,13 @@ onBeforeUnmount(() => {
             <!-- 选中态：下载主钮 + 平铺操作胶囊 + 删除 + 更多 -->
             <template v-else>
               <div class="toppanbtn pan-selection-actions" v-if="mode !== 'trash'">
-                <button v-if="caps.download" class="tbtn primary" @click="doDownload()"><UiIcon name="download" :size="15" />下载</button>
+                <button v-if="exportSelection" class="tbtn primary" @click="openExport(selected[0])"><UiIcon name="download" :size="15" />导出为…</button>
+                <button v-else-if="caps.download" class="tbtn primary" @click="doDownload()"><UiIcon name="download" :size="15" />下载</button>
                 <div class="tbtn-group">
                   <button v-if="!dual && caps.createShare" class="tbtn" title="分享 (Ctrl+Shift+S)" @click="openShareModal"><UiIcon name="share" :size="15" />分享</button>
                   <button v-if="!dual && caps.rename" class="tbtn" :title="selectedCount === 1 ? '重命名 (F2)' : '批量重命名'" @click="openRenameSelected"><UiIcon name="pencil" :size="15" />重命名</button>
                   <button v-if="caps.move" class="tbtn" title="移动到" @click="modalFile = [...selected]; modal = 'movedir'"><UiIcon name="move" :size="15" />移动</button>
-                  <button v-if="caps.copy" class="tbtn" title="复制到" @click="modalFile = [...selected]; modal = 'copydir'"><UiIcon name="copy" :size="15" />复制</button>
+                  <button v-if="supportsCopy(selected)" class="tbtn" title="复制到" @click="modalFile = [...selected]; modal = 'copydir'"><UiIcon name="copy" :size="15" />复制</button>
                   <button v-if="!dual" class="tbtn" :title="allSelectedFav ? '移出收藏' : '加入收藏'" @click="toggleFav(selected[0])"><UiIcon name="star" :size="15" />{{ allSelectedFav ? '取藏' : '收藏' }}</button>
                   <button v-if="!dual && canMigrate" class="tbtn" title="迁移到其他网盘" @click="openMigrateSelected"><UiIcon name="migrate" :size="15" />迁移</button>
                 </div>
@@ -3219,6 +3252,18 @@ onBeforeUnmount(() => {
     </template>
 
     <!-- 右键菜单 -->
+    <Modal v-if="modal === 'export'" title="导出文档" width="420px" @close="!modalBusy && (modal = null)">
+      <div class="field">
+        <label>{{ modalFile.name }}</label>
+        <UiSelect v-model="exportFormat" :options="modalFile.export_formats.map(value => ({ value, label: value.toUpperCase() }))" :disabled="modalBusy" aria-label="导出格式" block />
+        <p class="hint">导出至本地新文件。已有文件不会被覆盖。</p>
+      </div>
+      <template #actions>
+        <button class="btn" :disabled="modalBusy" @click="modal = null">取消</button>
+        <button v-if="caps.webEdit" class="btn" :disabled="modalBusy" @click="openExportSource">网页打开</button>
+        <button class="btn primary" :disabled="modalBusy" @click="exportDocument">{{ modalBusy ? '导出中…' : '另存为' }}</button>
+      </template>
+    </Modal>
     <ContextMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menu.items" @close="menu = null" @select="onMenuSelect" />
 
     <!-- 文件夹悬停预览 -->

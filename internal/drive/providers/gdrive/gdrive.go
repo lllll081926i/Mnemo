@@ -21,7 +21,7 @@ func init() {
 	drive.Register(drive.Registration{
 		ID: providerID, Meta: drive.GetMeta(providerID),
 		Caps: drive.NewCapabilities(providerID, map[string]bool{
-			"search": true, "favorite": true, "copy": false, "recycleBin": true,
+			"search": true, "favorite": true, "copy": true, "export": true, "recycleBin": true,
 			"permanentDelete": true, "trashView": true, "trashRestore": true, "trashPurge": true, "webEdit": true,
 		}, func(c *drive.Capabilities) { c.SetHashes([]string{"md5", "sha1", "sha256"}, nil) }),
 		Factory: func() drive.Driver { return &Driver{} }, Auth: authLogin,
@@ -186,6 +186,9 @@ func mapItem(c drive.Context, raw item) model.File {
 		size = 0
 	}
 	f := model.File{DriveID: c.DriveID, FileID: raw.ID, ParentFileID: parent, Name: raw.Name, NameSearch: strings.ToLower(raw.Name), MimeType: raw.MIME, Size: size, Time: stamp, Starred: raw.Starred, IsDir: isDir, Ext: strings.TrimPrefix(strings.ToLower(filepath.Ext(raw.Name)), ".")}
+	f.CopyBlocked = !canCopy(raw)
+	f.CopySingleOnly = true
+	f.ExportFormats = exportFormats(raw)
 	if size >= 0 {
 		f.SizeStr = model.FormatBytes(size)
 	} else {
@@ -376,7 +379,7 @@ func (*Driver) GetDownloadURL(ctx context.Context, c drive.Context, id string, _
 		resourceKey = f.ResourceKey
 	}
 	if strings.HasPrefix(f.MIME, "application/vnd.google-apps.") {
-		return nil, drive.NotSupported("Google 原生文档请使用网页打开；文件夹不能直接下载")
+		return nil, drive.NotSupported("Google 原生文档请使用导出或网页打开，文件夹不能直接下载")
 	}
 	if f.Size == nil || *f.Size < 0 {
 		return nil, errors.New("Google Drive 未返回可验证的文件大小")
@@ -584,9 +587,6 @@ func (*Driver) Move(ctx context.Context, c drive.Context, refs []drive.FileRef, 
 		}
 		return nil
 	})
-}
-func (*Driver) Copy(context.Context, drive.Context, []drive.FileRef, string, string) ([]string, error) {
-	return nil, drive.NotSupported("Google Drive 同盘复制")
 }
 func (*Driver) ResolveTransferHash(ctx context.Context, c drive.Context, id, method string, _ bool) (string, error) {
 	cl, err := newClient(c)
