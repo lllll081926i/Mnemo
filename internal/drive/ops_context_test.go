@@ -99,6 +99,10 @@ func TestContextAwareDriveOpsCancelInFlightWebDAVRequests(t *testing.T) {
 	started := make(chan string, 3)
 	previousTransport := netx.TestTransportHook
 	netx.TestTransportHook = cancellationRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == "PROPFIND" && req.URL.Path == "/file-to-delete" {
+			body := `<D:multistatus xmlns:D="DAV:"><D:response><D:href>/file-to-delete</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response></D:multistatus>`
+			return &http.Response{StatusCode: http.StatusMultiStatus, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		}
 		started <- req.Method
 		<-req.Context().Done()
 		return nil, req.Context().Err()
@@ -138,10 +142,18 @@ func TestContextAwareDriveOpsCancelInFlightWebDAVRequests(t *testing.T) {
 			},
 		},
 		{
+			name:       "删除前核对文件类型",
+			wantMethod: "PROPFIND",
+			call: func(ctx context.Context) error {
+				_, err := drive.DeleteBatchContext(ctx, "webdav:test", "webdav", []drive.FileRef{{ID: "unknown"}})
+				return err
+			},
+		},
+		{
 			name:       "删除文件",
 			wantMethod: http.MethodDelete,
 			call: func(ctx context.Context) error {
-				_, err := drive.DeleteBatchContext(ctx, "webdav:test", "webdav", []drive.FileRef{{ID: "file"}})
+				_, err := drive.DeleteBatchContext(ctx, "webdav:test", "webdav", []drive.FileRef{{ID: "file-to-delete"}})
 				return err
 			},
 		},
