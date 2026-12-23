@@ -29,7 +29,7 @@ const compareRows = computed(() => {
   if (!compareState.value) return []
   const rows = compareState.value.result.rows
   if (compareFilter.value === 'all') return rows
-  if (compareFilter.value === 'diff') return rows.filter(r => ['leftOnly', 'rightOnly', 'different'].includes(r.status))
+  if (compareFilter.value === 'diff') return rows.filter(r => ['leftOnly', 'rightOnly', 'different', 'ambiguous'].includes(r.status))
   return rows.filter(r => r.status === compareFilter.value)
 })
 const compareStart = computed(() => Math.max(0, Math.floor(compareScrollTop.value / COMPARE_ROW_HEIGHT) - 4))
@@ -52,10 +52,11 @@ function openCompare() {
     result,
   }
 }
-function toggleCompareRow(name) {
+function toggleCompareRow(row) {
+  if (row.status === 'ambiguous') return
   const next = new Set(compareSelected.value)
-  if (next.has(name)) next.delete(name)
-  else next.add(name)
+  if (next.has(row.key)) next.delete(row.key)
+  else next.add(row.key)
   compareSelected.value = next
 }
 function syncCompareRow(row, direction) {
@@ -70,17 +71,21 @@ function syncCompareRow(row, direction) {
   compareState.value = null
   transferPlan.value = { source: captureLocation(source), target: captureLocation(target), moving: false }
 }
+const hiddenSelections = computed(() => compareSelected.value.size - compareRows.value.filter(row => compareSelected.value.has(row.key)).length)
+const compareTargets = computed(() => {
+  const targets = { left: [], right: [] }
+  const picked = compareSelected.value
+  for (const row of compareState.value?.result.rows || []) {
+    if (row.status === 'ambiguous' || (picked.size && !picked.has(row.key))) continue
+    if (row.left && (picked.size || !row.right)) targets.right.push(row.left)
+    if (row.right && (picked.size || !row.left)) targets.left.push(row.right)
+  }
+  return targets
+})
 function syncCompareSide(direction) {
   if (!compareState.value) return
   const fromLeft = direction === 'right'
-  const picked = compareSelected.value
-  const items = compareState.value.result.rows
-    .filter(r => {
-      if (picked.size > 0) return picked.has(r.name) && (fromLeft ? !!r.left : !!r.right)
-      return r.status === (fromLeft ? 'leftOnly' : 'rightOnly')
-    })
-    .map(r => (fromLeft ? r.left : r.right))
-    .filter(Boolean)
+  const items = compareTargets.value[direction]
   if (!items.length) {
     emit('toast', fromLeft ? '左栏没有可同步到右栏的文件' : '右栏没有可同步到左栏的文件', 'info')
     return
@@ -97,7 +102,8 @@ watch(dual, () => { focused.value = 'left'; transferPlan.value = null; endDrag()
 const rightAccount = computed(() => props.accounts.find(a => a.user_id === rightId.value) || null)
 const options = computed(() => props.accounts.map(a => ({ value: a.user_id, label: accountName(a), img: providerIconUrl(providerMetaOf(a, props.providers)) })))
 watch(() => props.accounts, list => { if (!list.some(a => a.user_id === rightId.value)) rightId.value = list.find(a => a.user_id !== props.account?.user_id)?.user_id || list[0]?.user_id || '' }, { immediate: true })
-watch(() => [props.account?.user_id, props.account?.drive_id, rightAccount.value?.user_id, rightAccount.value?.drive_id], () => {
+watch([() => props.account?.user_id, () => props.account?.drive_id, () => rightAccount.value?.user_id, () => rightAccount.value?.drive_id], () => {
+  compareState.value = null
   endDrag()
   transferPlan.value = null
   if (pinnedTarget.value && (pinnedTarget.value.account.user_id !== rightAccount.value?.user_id || pinnedTarget.value.account.drive_id !== rightAccount.value?.drive_id)) pinnedTarget.value = null
@@ -257,27 +263,29 @@ defineExpose({
         <div class="compare-scope">仅比对当前目录层级（不递归扫描子目录）；可勾选单项，或针对差异项执行定向复制。</div>
       </div>
       <div class="compare-filters">
-        <button type="button" class="btn sm" :class="{ primary: compareFilter === 'diff' }" @click="setCompareFilter('diff')">仅看差异 ({{ compareState.result.counts.leftOnly + compareState.result.counts.rightOnly + compareState.result.counts.different }})</button>
+        <button type="button" class="btn sm" :class="{ primary: compareFilter === 'diff' }" @click="setCompareFilter('diff')">仅看差异 ({{ compareState.result.counts.leftOnly + compareState.result.counts.rightOnly + compareState.result.counts.different + compareState.result.counts.ambiguous }})</button>
         <button type="button" class="btn sm" :class="{ primary: compareFilter === 'leftOnly' }" @click="setCompareFilter('leftOnly')">仅左栏 ({{ compareState.result.counts.leftOnly }})</button>
         <button type="button" class="btn sm" :class="{ primary: compareFilter === 'rightOnly' }" @click="setCompareFilter('rightOnly')">仅右栏 ({{ compareState.result.counts.rightOnly }})</button>
         <button type="button" class="btn sm" :class="{ primary: compareFilter === 'different' }" @click="setCompareFilter('different')">不同 ({{ compareState.result.counts.different }})</button>
         <button type="button" class="btn sm" :class="{ primary: compareFilter === 'all' }" @click="setCompareFilter('all')">全部 ({{ compareState.result.rows.length }})</button>
       </div>
+      <p v-if="hiddenSelections" role="status">另有 {{ hiddenSelections }} 个已选项被筛选隐藏，仍计入同步。</p>
+      <p v-if="compareState.result.counts.ambiguous" role="status">重名项目无法自动配对，请先核对文件并调整名称。</p>
       <div ref="compareListEl" class="workspace-results compare-list" @scroll.passive="compareScrollTop = $event.currentTarget.scrollTop">
         <div v-if="compareStart" aria-hidden="true" :style="{ height: compareStart * COMPARE_ROW_HEIGHT + 'px' }"></div>
-        <div v-for="row in visibleCompareRows" :key="row.name" class="workspace-result compare-row">
+        <div v-for="row in visibleCompareRows" :key="row.key" class="workspace-result compare-row">
           <label class="compare-check">
-            <input type="checkbox" :checked="compareSelected.has(row.name)" @change="toggleCompareRow(row.name)" />
+            <input type="checkbox" :disabled="row.status === 'ambiguous'" :checked="compareSelected.has(row.key)" @change="toggleCompareRow(row)" />
             <span>
               <strong>{{ row.name }}</strong>
-              <small>{{ row.detail }} · 左 {{ row.left ? (row.left.isDir ? '文件夹' : formatBytes(row.left.size)) : '无' }} / 右 {{ row.right ? (row.right.isDir ? '文件夹' : formatBytes(row.right.size)) : '无' }}</small>
+              <small :title="row.detail">{{ row.detail }} · 左 {{ row.left ? (row.left.isDir ? '文件夹' : formatBytes(row.left.size)) : '无' }} / 右 {{ row.right ? (row.right.isDir ? '文件夹' : formatBytes(row.right.size)) : '无' }}</small>
             </span>
           </label>
           <div class="compare-row-right">
             <button v-if="row.status === 'different' && row.left" type="button" class="btn sm" title="用左栏文件复制到右栏" @click="syncCompareRow(row, 'right')">左 → 右</button>
             <button v-if="row.status === 'different' && row.right" type="button" class="btn sm" title="用右栏文件复制到左栏" @click="syncCompareRow(row, 'left')">右 → 左</button>
-            <span class="badge" :class="row.status === 'hashMatch' ? 'success' : row.status === 'different' ? 'warn' : row.status === 'sameMeta' ? '' : 'primary'">
-              {{ row.status === 'leftOnly' ? '仅左栏' : row.status === 'rightOnly' ? '仅右栏' : row.status === 'different' ? '差异' : row.status === 'hashMatch' ? '哈希一致' : '名称一致' }}
+            <span class="badge" :class="row.status === 'hashMatch' ? 'success' : ['different', 'ambiguous'].includes(row.status) ? 'warn' : row.status === 'sameMeta' ? '' : 'primary'">
+              {{ row.status === 'ambiguous' ? '重名待核对' : row.status === 'leftOnly' ? '仅左栏' : row.status === 'rightOnly' ? '仅右栏' : row.status === 'different' ? '差异' : row.status === 'hashMatch' ? '哈希一致' : '名称一致' }}
             </span>
           </div>
         </div>
@@ -285,14 +293,14 @@ defineExpose({
         <p v-if="!compareRows.length" class="compare-empty">当前筛选下没有条目</p>
       </div>
       <template #actions>
-        <button class="btn" :disabled="!compareSelected.size && !compareState.result.counts.leftOnly" @click="syncCompareSide('right')">{{ compareSelected.size ? `同步已选 → 右栏 (${compareSelected.size})` : `补齐左栏独有 → 右栏 (${compareState.result.counts.leftOnly})` }}</button>
-        <button class="btn" :disabled="!compareSelected.size && !compareState.result.counts.rightOnly" @click="syncCompareSide('left')">{{ compareSelected.size ? `同步已选 → 左栏 (${compareSelected.size})` : `补齐右栏独有 → 左栏 (${compareState.result.counts.rightOnly})` }}</button>
+        <button class="btn" :disabled="!compareTargets.right.length" :title="!compareTargets.right.length ? '左栏没有可复制的来源' : undefined" @click="syncCompareSide('right')">{{ compareSelected.size ? `同步已选 → 右栏 (${compareTargets.right.length})` : `补齐左栏独有 → 右栏 (${compareState.result.counts.leftOnly})` }}</button>
+        <button class="btn" :disabled="!compareTargets.left.length" :title="!compareTargets.left.length ? '右栏没有可复制的来源' : undefined" @click="syncCompareSide('left')">{{ compareSelected.size ? `同步已选 → 左栏 (${compareTargets.left.length})` : `补齐右栏独有 → 左栏 (${compareState.result.counts.rightOnly})` }}</button>
         <button class="btn primary" @click="compareState = null">关闭</button>
       </template>
     </Modal>
     <div class="workspace-panes" :class="{dual}">
-      <div class="workspace-pane" :class="{focused:focused === 'left', 'cloud-drop-active': dragOver === 'left'}" @pointerdown.capture="focused = 'left'" @focusin="focused = 'left'" @dragover="overPane('left', $event)" @dragleave="leavePane"><PanView ref="left" :account="account" :accounts="accounts" :providers="providers" :keyboard-active="!dual || focused === 'left'" :cloud-drag-enabled="dual && !busy" :cloud-drag-active="!!cloudDrag" @cloud-drag-start="(source, event) => startDrag('left', source, event)" @cloud-drag-end="endDrag" @cloud-drop="folder => dropOnPane('left', folder)" @toast="(...args) => emit('toast', ...args)" @go="emit('go', $event)" /><div v-if="dragOver === 'left'" class="cloud-drop-hint">{{ dragCopyMode ? '松开以复制到左栏（按住 Ctrl）' : '松开以移动到左栏（按住 Ctrl 改为复制）' }}</div></div>
-      <div v-if="dual" class="workspace-pane workspace-pane-enter" :class="{focused:focused === 'right', 'cloud-drop-active': dragOver === 'right'}" @pointerdown.capture="focused = 'right'" @focusin="focused = 'right'" @dragover="overPane('right', $event)" @dragleave="leavePane"><PanView ref="right" :account="rightAccount" :accounts="accounts" :providers="providers" :keyboard-active="focused === 'right'" location-key="right" :cloud-drag-enabled="dual && !busy" :cloud-drag-active="!!cloudDrag" @cloud-drag-start="(source, event) => startDrag('right', source, event)" @cloud-drag-end="endDrag" @cloud-drop="folder => dropOnPane('right', folder)" @toast="(...args) => emit('toast', ...args)" @go="emit('go', $event)" /><div v-if="dragOver === 'right'" class="cloud-drop-hint">{{ dragCopyMode ? '松开以复制到右栏（按住 Ctrl）' : '松开以移动到右栏（按住 Ctrl 改为复制）' }}</div></div>
+      <div class="workspace-pane" :class="{focused:focused === 'left', 'cloud-drop-active': dragOver === 'left'}" @pointerdown.capture="focused = 'left'" @focusin="focused = 'left'" @dragover="overPane('left', $event)" @dragleave="leavePane"><PanView :dual="dual" ref="left" :account="account" :accounts="accounts" :providers="providers" :keyboard-active="!dual || focused === 'left'" :cloud-drag-enabled="dual && !busy" :cloud-drag-active="!!cloudDrag" @cloud-drag-start="(source, event) => startDrag('left', source, event)" @cloud-drag-end="endDrag" @cloud-drop="folder => dropOnPane('left', folder)" @toast="(...args) => emit('toast', ...args)" @go="emit('go', $event)" /><div v-if="dragOver === 'left'" class="cloud-drop-hint">{{ dragCopyMode ? '松开以复制到左栏（按住 Ctrl）' : '松开以移动到左栏（按住 Ctrl 改为复制）' }}</div></div>
+      <div v-if="dual" class="workspace-pane workspace-pane-enter" :class="{focused:focused === 'right', 'cloud-drop-active': dragOver === 'right'}" @pointerdown.capture="focused = 'right'" @focusin="focused = 'right'" @dragover="overPane('right', $event)" @dragleave="leavePane"><PanView :dual="dual" ref="right" :account="rightAccount" :accounts="accounts" :providers="providers" :keyboard-active="focused === 'right'" location-key="right" :cloud-drag-enabled="dual && !busy" :cloud-drag-active="!!cloudDrag" @cloud-drag-start="(source, event) => startDrag('right', source, event)" @cloud-drag-end="endDrag" @cloud-drop="folder => dropOnPane('right', folder)" @toast="(...args) => emit('toast', ...args)" @go="emit('go', $event)" /><div v-if="dragOver === 'right'" class="cloud-drop-hint">{{ dragCopyMode ? '松开以复制到右栏（按住 Ctrl）' : '松开以移动到右栏（按住 Ctrl 改为复制）' }}</div></div>
     </div>
   </div>
 </template>

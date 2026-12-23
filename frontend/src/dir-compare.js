@@ -10,23 +10,39 @@ function sameTrustedHash(left, right) {
   return leftHash === rightHash
 }
 
-export function compareDirectoryLists(leftFiles = [], rightFiles = []) {
-  const leftMap = new Map()
-  const rightMap = new Map()
-  for (const file of leftFiles) {
-    if (file?.name) leftMap.set(file.name, file)
+function groupByName(files) {
+  const groups = new Map()
+  for (const file of files) {
+    if (!file?.name) continue
+    if (!groups.has(file.name)) groups.set(file.name, [])
+    groups.get(file.name).push(file)
   }
-  for (const file of rightFiles) {
-    if (file?.name) rightMap.set(file.name, file)
-  }
+  return groups
+}
 
+export function compareDirectoryLists(leftFiles = [], rightFiles = []) {
+  const leftMap = groupByName(leftFiles)
+  const rightMap = groupByName(rightFiles)
   const names = new Set([...leftMap.keys(), ...rightMap.keys()])
   const rows = []
-  const counts = { leftOnly: 0, rightOnly: 0, different: 0, hashMatch: 0, sameMeta: 0 }
+  const counts = { leftOnly: 0, rightOnly: 0, ambiguous: 0, different: 0, hashMatch: 0, sameMeta: 0 }
 
   for (const name of names) {
-    const left = leftMap.get(name) || null
-    const right = rightMap.get(name) || null
+    const leftGroup = leftMap.get(name) || []
+    const rightGroup = rightMap.get(name) || []
+    if (leftGroup.length > 1 || rightGroup.length > 1) {
+      // 重名时两侧均逐项显示，不猜测配对关系。
+      for (const [side, group] of [['left', leftGroup], ['right', rightGroup]]) {
+        for (const file of group) {
+          const key = JSON.stringify([name, side, file.file_id])
+          rows.push({ key, name, status: 'ambiguous', detail: `重名待核对 · ${file.file_id}`, [side]: file, isDir: !!file.isDir })
+          counts.ambiguous++
+        }
+      }
+      continue
+    }
+    const left = leftGroup[0] || null
+    const right = rightGroup[0] || null
     let status
     let detail
     if (left && !right) {
@@ -58,10 +74,10 @@ export function compareDirectoryLists(leftFiles = [], rightFiles = []) {
       }
     }
     counts[status]++
-    rows.push({ name, status, detail, left, right, isDir: !!(left?.isDir || right?.isDir) })
+    rows.push({ key: JSON.stringify([name, left?.file_id, right?.file_id]), name, status, detail, left, right, isDir: !!(left?.isDir || right?.isDir) })
   }
 
-  const order = { leftOnly: 0, rightOnly: 1, different: 2, sameMeta: 3, hashMatch: 4 }
-  rows.sort((a, b) => (order[a.status] - order[b.status]) || (Number(b.isDir) - Number(a.isDir)) || a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+  const order = { ambiguous: -1, leftOnly: 0, rightOnly: 1, different: 2, sameMeta: 3, hashMatch: 4 }
+  rows.sort((a, b) => (order[a.status] - order[b.status]) || (Number(b.isDir) - Number(a.isDir)) || a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) || a.key.localeCompare(b.key))
   return { rows, counts }
 }

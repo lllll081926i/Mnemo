@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { compareDirectoryLists } from './dir-compare'
 
 describe('双栏目录对比', () => {
+  it('同名项目逐项保留，交换顺序不影响结果', () => {
+    const left = [{ file_id: 'a', name: '同名', size: 4 }, { file_id: 'b', name: '同名', size: 9 }]
+    const right = [{ file_id: 'c', name: '同名', size: 9 }]
+    const result = compareDirectoryLists(left, right)
+    expect(result).toEqual(compareDirectoryLists([...left].reverse(), right))
+    expect(result.counts.ambiguous).toBe(3)
+    expect(result.rows.map(row => (row.left || row.right).file_id)).toEqual(['a', 'b', 'c'])
+    expect(new Set(result.rows.map(row => row.key)).size).toBe(3)
+  })
+
   it('按名称 O(N) 归类仅左侧、仅右侧、差异、哈希一致与元数据一致', () => {
     const left = [
       { file_id: '1', name: 'only-left.txt', size: 10 },
@@ -21,6 +31,7 @@ describe('双栏目录对比', () => {
     expect(result.counts).toEqual({
       leftOnly: 1,
       rightOnly: 1,
+      ambiguous: 0,
       different: 2,
       hashMatch: 1,
       sameMeta: 1,

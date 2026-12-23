@@ -34,6 +34,8 @@ async function openTrashWebsite() {
 const integratedTrashRecords = ref([])
 const integratedTrashBusy = ref(false)
 const integratedTrashError = ref('')
+const restoreError = ref('')
+let trashGeneration = 0
 const enterpriseTrashSnapshot = ref(null)
 const hasIntegratedTrash = computed(() => !caps.value.trashView && !!(caps.value.localDeletionHistory || caps.value.trashWebUrl))
 const hasAnyTrashEntry = computed(() => !!(caps.value.trashView || caps.value.localDeletionHistory || caps.value.trashWebUrl))
@@ -41,67 +43,77 @@ const isEnterpriseOneDrive = computed(() => ['business', 'documentLibrary'].incl
 const deletionStatusText = (status) => ({ delete_pending: '删除中', delete_unknown: '删除状态未知', deleted: '已删除', restore_pending: '恢复中', restore_unknown: '恢复状态未知', restored: '已恢复' }[status] || '状态未知')
 
 async function loadIntegratedTrash() {
-  if (!uid.value || !did.value) return
-  const snapUid = uid.value, snapDid = did.value
+  if (!uid.value || !did.value || integratedTrashBusy.value) return
+  const generation = trashGeneration
+  const user = uid.value, drive = did.value
   integratedTrashBusy.value = true
   integratedTrashError.value = ''
   try {
-    if (caps.value.localDeletionHistory) {
-      const list = await listDeletionHistory(snapUid, snapDid)
-      if (snapUid === uid.value && snapDid === did.value) {
-        integratedTrashRecords.value = Array.isArray(list) ? list : []
-      }
-    } else {
-      integratedTrashRecords.value = []
+    const list = caps.value.localDeletionHistory ? await listDeletionHistory(user, drive) : []
+    if (generation === trashGeneration) {
+      integratedTrashRecords.value = (Array.isArray(list) ? list : []).map(item => ({ ...item, user, drive }))
     }
   } catch {
-    if (snapUid === uid.value && snapDid === did.value) {
+    if (generation === trashGeneration) {
+      integratedTrashRecords.value = []
       integratedTrashError.value = '读取本地删除记录失败，请刷新重试'
     }
   } finally {
-    if (snapUid === uid.value && snapDid === did.value) integratedTrashBusy.value = false
+    if (generation === trashGeneration) integratedTrashBusy.value = false
   }
 }
 
 async function restoreIntegratedTrashRecord(record) {
-  if (!record || integratedTrashBusy.value) return
+  if (!record || record.user !== uid.value || record.drive !== did.value || integratedTrashBusy.value) return
+  const generation = trashGeneration
   integratedTrashBusy.value = true
-  integratedTrashError.value = ''
+  restoreError.value = ''
   try {
-    await restoreDeletionHistory(uid.value, did.value, record.fileId)
+    await restoreDeletionHistory(record.user, record.drive, record.fileId)
+    if (generation !== trashGeneration) return
+    forgetRemoved(record.user, record.drive, [record.fileId])
     emit('toast', `已恢复「${record.name}」`, 'success')
-    await invalidateDirCache(uid.value, did.value, 'list', dirId.value)
+    await invalidateDirCache(record.user, record.drive, 'list', dirId.value)
   } catch (failure) {
-    integratedTrashError.value = String(failure)
+    if (generation === trashGeneration) restoreError.value = `还原「${record.name}」失败：${String(failure)}`
   } finally {
-    await loadIntegratedTrash()
+    if (generation === trashGeneration) {
+      integratedTrashBusy.value = false
+      await loadIntegratedTrash()
+    }
   }
 }
 
 async function loadEnterpriseTrashPreview() {
   if (!uid.value || !did.value || integratedTrashBusy.value) return
+  const generation = trashGeneration
   integratedTrashBusy.value = true
   integratedTrashError.value = ''
   try {
-    enterpriseTrashSnapshot.value = await previewEnterpriseTrash(uid.value, did.value)
+    const snapshot = await previewEnterpriseTrash(uid.value, did.value)
+    if (generation === trashGeneration) enterpriseTrashSnapshot.value = snapshot
   } catch (failure) {
-    integratedTrashError.value = `读取企业一级回收站失败：${String(failure)}`
+    if (generation === trashGeneration) integratedTrashError.value = `读取企业一级回收站失败：${String(failure)}`
   } finally {
-    integratedTrashBusy.value = false
+    if (generation === trashGeneration) integratedTrashBusy.value = false
   }
 }
 
 function confirmClearIntegratedTrash() {
+  const generation = trashGeneration
   askConfirm('仅清除本机删除记录，不影响云端回收站中的文件。确定清除？', async () => {
+    if (generation !== trashGeneration || integratedTrashBusy.value) return
     integratedTrashBusy.value = true
     try {
       await clearDeletionHistory(uid.value, did.value)
+      if (generation !== trashGeneration) return
       integratedTrashRecords.value = []
+      restoreError.value = ''
       emit('toast', '已清除本机删除记录', 'success')
     } catch (failure) {
-      integratedTrashError.value = String(failure)
+      if (generation === trashGeneration) integratedTrashError.value = String(failure)
     } finally {
-      integratedTrashBusy.value = false
+      if (generation === trashGeneration) integratedTrashBusy.value = false
     }
   }, { danger: true, title: '清除本机删除记录', okText: '清除记录' })
 }
@@ -115,6 +127,7 @@ import { recordRecentItem, recentItems, recentEnabled, removeRecentItem } from '
 
 const props = defineProps({
   account: Object,
+  dual: Boolean,
   keyboardActive: { type: Boolean, default: true },
   locationKey: { type: String, default: '' },
   cloudDragEnabled: { type: Boolean, default: false },
@@ -156,6 +169,7 @@ const staleError = ref('')
 const favoriteError = ref('')
 const keyword = ref('')       // 全盘搜索关键词
 const submittedSearchQuery = ref('')
+const searchReturn = ref(null)
 const initialPrefs = getPrefs()
 const sortKey = ref(['name', 'time', 'size'].includes(initialPrefs.defaultSortKey) ? initialPrefs.defaultSortKey : 'name') // name | time | size
 const sortAsc = ref(initialPrefs.defaultSortAsc !== false)
@@ -322,6 +336,7 @@ const accountRecentItems = computed(() => {
 })
 async function openRecentEntry(entry) {
   if (!entry) return
+  searchReturn.value = null
   try {
     mode.value = 'list'
     selected.value = []
@@ -408,6 +423,7 @@ watch(() => props.accounts.map(account => account.user_id + '\0' + account.drive
   if (source && !accounts.includes(source.user_id + '\0' + source.drive_id)) fileClipboard.value = null
 })
 const caps = computed(() => capsOf(props.account, props.providers))
+const searchNotice = computed(() => props.account?.capability_states?.search?.reason || '')
 const uploadConflictPolicies = computed(() => Array.isArray(caps.value.uploadConflictPolicies) ? caps.value.uploadConflictPolicies : ['overwrite', 'rename', 'skip'])
 const meta = computed(() => providerMetaOf(props.account, props.providers))
 const defaultShareExpirationOptions = [
@@ -535,21 +551,24 @@ function persistDir(key, list, epoch = cacheEpoch) {
 }
 function isPersistableMode(modeV) { return modeV === 'list' }
 // 写操作短时墓碑：覆盖云盘最终一致性窗口（删完立刻拉列表偶现刚删文件），避免用户必须手动刷新。
-const recentDeleted = new Map() // key -> expiresAt
+const recentDeleted = new Map() // 仅在原视图内暂时隐藏已移除的文件
 let postMutateRecheckTimer = null
 function tombstoneKey(user, drive, fileId) { return `${user}\0${drive}\0${fileId}` }
-function recordDeletedTombstones(user, drive, ids) {
-  const expires = Date.now() + 4000
-  for (const id of ids) recentDeleted.set(tombstoneKey(user, drive, id), expires)
+const REMOVE_GRACE_MS = 4000
+function forgetRemoved(user, drive, ids) {
+  for (const id of ids) recentDeleted.delete(tombstoneKey(user, drive, id))
 }
-function filterTombstones(user, drive, list) {
+function recordDeletedTombstones(user, drive, ids, origin) {
+  const expires = Date.now() + REMOVE_GRACE_MS
+  for (const id of ids) recentDeleted.set(tombstoneKey(user, drive, id), { origin, expires })
+}
+function filterTombstones(user, drive, list, origin) {
   if (!recentDeleted.size || !Array.isArray(list)) return { filtered: list, hadStale: false }
   const now = Date.now()
-  for (const [k, exp] of recentDeleted) if (exp <= now) recentDeleted.delete(k)
-  if (!recentDeleted.size) return { filtered: list, hadStale: false }
+  for (const [key, mark] of recentDeleted) if (mark.expires <= now) recentDeleted.delete(key)
   let hadStale = false
   const filtered = list.filter(item => {
-    const stale = recentDeleted.has(tombstoneKey(user, drive, item?.file_id))
+    const stale = recentDeleted.get(tombstoneKey(user, drive, item?.file_id))?.origin === origin
     if (stale) hadStale = true
     return !stale
   })
@@ -614,7 +633,7 @@ const gridRowPitch = ref(168)
 const gridRowGap = ref(8)
 let listResizeObserver = null
 
-function currentViewKey() { return dirCacheKey(uid.value, did.value, mode.value, dirId.value, mode.value === 'search' ? submittedSearchQuery.value : '') }
+function currentViewKey() { return dirCacheKey(uid.value, did.value, mode.value, mode.value === 'trash' ? '' : dirId.value, mode.value === 'search' ? submittedSearchQuery.value : '') }
 function currentScrollKey() { return `${viewMode.value}:${currentViewKey()}` }
 
 function updateVirtualMetrics(el = listEl.value) {
@@ -679,7 +698,7 @@ async function load(id, options = {}) {
   const epoch = cacheEpoch
   const snapUid = uid.value, snapDid = did.value, snapMode = mode.value
   const snapKw = snapMode === 'search' ? submittedSearchQuery.value : ''
-  const ckey = dirCacheKey(snapUid, snapDid, snapMode, id, snapKw)
+  const ckey = dirCacheKey(snapUid, snapDid, snapMode, snapMode === 'trash' ? '' : id, snapKw)
   if (displayedContentKey !== ckey) {
     selected.value = []
     focusId.value = ''
@@ -728,7 +747,7 @@ async function load(id, options = {}) {
     if (seq !== loadSeq || epoch !== cacheEpoch || snapMode !== mode.value || snapUid !== uid.value || snapDid !== did.value) return
     recordAccountHealth(snapUid)
     if (snapMode !== 'list' && !validDirectory(list)) throw new Error('目录数据异常，请刷新重试')
-    const { filtered: cleanList, hadStale } = filterTombstones(snapUid, snapDid, list)
+    const { filtered: cleanList, hadStale } = filterTombstones(snapUid, snapDid, list, ckey)
     list = cleanList
     if (displayedContentKey === ckey) list = reuseDirectorySnapshot(files.value, list)
     files.value = list
@@ -742,10 +761,10 @@ async function load(id, options = {}) {
     if (hadStale && !options.isRecheck) {
       clearTimeout(postMutateRecheckTimer)
       postMutateRecheckTimer = setTimeout(() => {
-        if (!viewDisposed && snapUid === uid.value && snapDid === did.value && snapMode === mode.value && id === dirId.value) {
+        if (!viewDisposed && ckey === currentViewKey()) {
           void load(id, { silent: true, isRecheck: true })
         }
-      }, 1200)
+      }, REMOVE_GRACE_MS + 50)
     }
   } catch (e) {
     networkDone = true
@@ -1018,6 +1037,7 @@ const browserColumns = computed(previous => {
     loading: index < crumbs.value.length - 1 && !columnSnapshots.value[crumb.id] && !columnErrors.value[crumb.id],
     error: columnErrors.value[crumb.id] || '',
   }))
+  if (searchReturn.value?.partial) next.shift()
   return next.map((column, index) => {
     const cached = previous?.[index]
     return cached?.id === column.id && cached.name === column.name && cached.files === column.files && cached.activeId === column.activeId && cached.loading === column.loading && cached.error === column.error ? cached : column
@@ -1027,7 +1047,7 @@ async function loadColumnAncestors() {
   const seq = ++columnLoadSeq
   if (viewMode.value !== 'columns' || mode.value !== 'list') return
   const account = uid.value, drive = did.value
-  const ancestors = crumbs.value.slice(0, -1)
+  const ancestors = crumbs.value.slice(searchReturn.value?.partial ? 1 : 0, -1)
   for (const ancestor of ancestors) {
     if (seq !== columnLoadSeq || account !== uid.value || drive !== did.value) return
     if (columnSnapshots.value[ancestor.id]) continue
@@ -1043,8 +1063,10 @@ async function retryColumn(id) {
   await loadColumnAncestors()
 }
 async function selectColumnFile(index, file, event, open = false, navigate = true) {
+  if (mode.value === 'list' && searchReturn.value?.partial) index++
   const ancestor = mode.value === 'list' && index < crumbs.value.length - 1
   if (ancestor) {
+    if (index === 0) searchReturn.value = null
     const parent = crumbs.value[index]
     pathStack.value = pathStack.value.slice(0, index)
     dirId.value = parent.id
@@ -1073,20 +1095,45 @@ const modeTitle = computed(() => ({
 }[mode.value] || ''))
 
 // ---------- 导航 ----------
+function returnToSearch() {
+  const origin = searchReturn.value
+  if (!origin) return
+  searchReturn.value = null
+  dirId.value = origin.dirId
+  pathStack.value = origin.path
+  keyword.value = submittedSearchQuery.value = origin.query
+  mode.value = 'search'
+  treeSelected.value = ''
+  clearSelection()
+  load(dirId.value)
+}
 function openDir(file) {
+  if (mode.value === 'search') {
+    const chain = []
+    const seen = new Set([file.file_id])
+    let parent = file.parent_file_id || treeParents.value[file.file_id]
+    while (parent && parent !== rootKey.value && !seen.has(parent)) {
+      seen.add(parent)
+      chain.unshift({ id: parent, name: treeNames.value[parent] || '所在目录' })
+      parent = treeParents.value[parent]
+    }
+    searchReturn.value = { dirId: dirId.value, path: [...pathStack.value], query: submittedSearchQuery.value, partial: parent !== rootKey.value }
+    pathStack.value = chain
+  }
   pathStack.value.push({ id: file.file_id, name: file.name })
   dirId.value = file.file_id
   treeSelected.value = file.file_id
   mode.value = 'list'
   selected.value = []
   load(file.file_id).then(() => {
-    if (!error.value && uid.value === props.account?.user_id && dirId.value === file.file_id) {
+    if (!error.value && !searchReturn.value?.partial && uid.value === props.account?.user_id && dirId.value === file.file_id) {
       recordRecentItem({ userId: uid.value, driveId: did.value, fileId: file.file_id, dirId: file.file_id, name: file.name, isDir: true, path: pathStack.value })
     }
   })
 }
 
 function goCrumb(i) {
+  if (i === 0 && searchReturn.value?.partial) return returnToSearch()
   if (i === crumbs.value.length - 1) return
   pathStack.value = pathStack.value.slice(0, i)
   dirId.value = crumbs.value[i].id
@@ -1097,6 +1144,7 @@ function goCrumb(i) {
 }
 
 function goUp() {
+  if (pathStack.value.length === 1 && searchReturn.value?.partial) return returnToSearch()
   if (!pathStack.value.length) return
   pathStack.value.pop()
   selected.value = []
@@ -1106,6 +1154,7 @@ function goUp() {
 }
 
 function goHome(options = {}) {
+  searchReturn.value = null
   mode.value = 'list'
   pathStack.value = []
   dirId.value = rootKey.value
@@ -1120,10 +1169,10 @@ const locationHistory = createNavigationHistory()
 let historyAccount = ''
 let restoringLocation = false
 function locationSnapshot() {
-  return { mode: mode.value, dirId: dirId.value, path: pathStack.value, keyword: mode.value === 'search' ? submittedSearchQuery.value : '', selected: treeSelected.value }
+  return { mode: mode.value, dirId: dirId.value, searchReturn: searchReturn.value, path: pathStack.value, keyword: mode.value === 'search' ? submittedSearchQuery.value : '', selected: treeSelected.value }
 }
-watch(() => [uid.value, did.value, mode.value, dirId.value, JSON.stringify(pathStack.value), submittedSearchQuery.value], () => {
-  const account = `${uid.value}/${did.value}`
+watch([uid, did, rootKey, mode, dirId, () => JSON.stringify(pathStack.value), submittedSearchQuery], () => {
+  const account = JSON.stringify([uid.value, did.value, rootKey.value])
   if (account !== historyAccount) {
     historyAccount = account
     locationHistory.reset(locationSnapshot())
@@ -1136,6 +1185,7 @@ function navigateHistory(direction) {
   restoringLocation = true
   mode.value = destination.mode
   dirId.value = destination.dirId
+  searchReturn.value = destination.searchReturn
   pathStack.value = destination.path
   keyword.value = destination.keyword
   submittedSearchQuery.value = destination.keyword
@@ -1257,10 +1307,12 @@ function treeChildren(id) { return tree.value[id] || [] }
 let locSaveTimer = null
 function persistLocation() {
   const a = props.account
-  if (!a || mode.value !== 'list') return
+  if (!a || mode.value !== 'list' || searchReturn.value?.partial) return
   clearTimeout(locSaveTimer)
   const location = {
     dirId: dirId.value,
+    driveId: did.value,
+    rootKey: rootKey.value,
     pathStack: [...pathStack.value],
     treeSelected: treeSelected.value,
     expanded: Object.keys(expanded.value).filter((key) => expanded.value[key]),
@@ -1320,6 +1372,7 @@ async function expandTree(id, name, options = {}) {
 }
 
 function selectTreeNode(idOrNode, name) {
+  searchReturn.value = null
   suppressHoverPreview()
   const id = typeof idOrNode === 'object' ? idOrNode.file_id : idOrNode
   if (typeof idOrNode === 'object') name = idOrNode.name
@@ -1470,7 +1523,7 @@ watch([listShown, sortKey, sortAsc], ([list, key, ascending], [previous, oldKey,
   if (key === oldKey && ascending === oldAscending) retainScrollAnchor(list, previous)
   if (!selected.value.length) return
   const next = selected.value.map((file) => list[indexOfFile(file.file_id)]).filter(Boolean)
-  if (next.length !== selected.value.length || next.some((file, index) => file !== selected.value[index])) selected.value = next
+  if (selectionRange.value || next.length !== selected.value.length || next.some((file, index) => file !== selected.value[index])) selected.value = next
 })
 
 // 大目录只保留视口附近的行/卡片，数据排序、选择和事件仍使用完整 listShown。
@@ -1601,6 +1654,10 @@ function onSelectionPick(action) {
 }
 
 const selectedMoreItems = computed(() => [
+  props.dual && caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
+  props.dual && caps.value.rename && { icon: 'pencil', label: '重命名', action: 'rename' },
+  props.dual && { icon: 'star', label: allSelectedFav.value ? '移出收藏' : '加入收藏', action: 'favorite' },
+  props.dual && canMigrate.value && { icon: 'migrate', label: '迁移', action: 'migrate' },
   caps.value.download && selected.value.some(file => file.isDir) && { icon: 'download', label: '下载（跳过同名文件夹）', action: 'download-skip' },
   mode.value === 'list' && { icon: 'copy', label: '复制到剪贴板', action: 'clipboard-copy' },
   mode.value === 'list' && { icon: 'move', label: '剪切到剪贴板', action: 'clipboard-cut' },
@@ -1611,7 +1668,10 @@ const selectedMoreItems = computed(() => [
 ].filter(Boolean))
 const getSelectedMoreItems = () => selectedMoreItems.value
 function onSelectedMorePick(action) {
-  if (action === 'favorite') toggleFav(selected.value[0])
+  if (action === 'share') openShareModal()
+  else if (action === 'rename') openRenameSelected()
+  else if (action === 'migrate') openMigrateSelected()
+  else if (action === 'favorite') toggleFav(selected.value[0])
   else if (action === 'download-skip') doDownload(null, true)
   else if (action === 'clipboard-copy') copyToFileClipboard(false)
   else if (action === 'clipboard-cut') copyToFileClipboard(true)
@@ -1645,8 +1705,8 @@ function openMigrateSelected() {
 
 // ---------- 打开 ----------
 async function openFile(file) {
-  if (file.isDir) { openDir(file); return }
   if (mode.value === 'trash') { emit('toast', '回收站中的文件无法打开', 'error'); return }
+  if (file.isDir) { openDir(file); return }
   const kind = openKindOf(file, caps.value)
   if (kind === 'download') {
     askConfirm(`“${file.name}”暂不支持在线预览，是否下载到本地查看？`, () => doDownload([file]), { okText: '下载', title: '暂不支持预览' })
@@ -1689,11 +1749,12 @@ async function run(fn, okMsg, opts = {}) {
   running = true
   const snapUid = uid.value, snapDid = did.value, snapMode = mode.value, snapDir = dirId.value
   try {
+    const origin = currentViewKey()
     await fn()
     if (okMsg) emit('toast', okMsg, 'success')
     const removedIds = Array.isArray(opts.removeIds) ? opts.removeIds : []
     if (removedIds.length) {
-      recordDeletedTombstones(snapUid, snapDid, removedIds)
+      recordDeletedTombstones(snapUid, snapDid, removedIds, origin)
       if (snapUid === uid.value && snapDid === did.value && snapMode === mode.value && snapDir === dirId.value) {
         applyOptimisticRemove(removedIds)
       }
@@ -1701,7 +1762,7 @@ async function run(fn, okMsg, opts = {}) {
     const extraModes = Array.isArray(opts.extraModes) ? opts.extraModes : []
     await invalidateDirCache(snapUid, snapDid, snapMode, snapDir, extraModes)
     if (snapUid === uid.value && snapDid === did.value) {
-      const sameView = snapMode === mode.value && snapDir === dirId.value
+      const sameView = origin === currentViewKey()
       if (sameView) refresh()
       if (!sameView || snapMode !== 'favorite') loadFavorites()
     }
@@ -1752,8 +1813,8 @@ const favoriteIDs = computed(() => new Set(favorites.value.map(file => file.file
 function isFav(file) { return !!file && (favoriteIDs.value.has(file.file_id) || ((!favoritesLoaded.value || favoriteError.value) && !!file.starred)) }
 function removingFavorites(file) { return targets(file).filter(Boolean).every(isFav) }
 
-async function toggleFav(file) {
-  const list = [...targets(file)].filter(Boolean)
+async function toggleFav(file, items = targets(file)) {
+  const list = items.filter(Boolean)
   if (running || !list.length) return
   const snapUid = uid.value, snapDid = did.value
   const removing = list.every(isFav)
@@ -1784,10 +1845,13 @@ function onCtx(e, file) {
     focusId.value = file.file_id
     selectionAnchorId.value = file.file_id
   }
+  const files = [...targets(file)]
+  const menuState = { x: e.clientX, y: e.clientY, file, files }
   if (mode.value === 'trash') {
     menu.value = {
-      x: e.clientX, y: e.clientY, file,
+      ...menuState,
       items: [
+        files.length > 1 && { header: `已选 ${files.length} 项` },
         caps.value.trashRestore ? { icon: 'restore', label: '还原', action: 'restore' } : null,
         caps.value.permanentDelete ? { icon: 'x-circle', label: '彻底删除', danger: true, action: 'delete' } : null,
       ].filter(Boolean),
@@ -1795,6 +1859,7 @@ function onCtx(e, file) {
     return
   }
   const list = [
+    files.length > 1 && { header: `已选 ${files.length} 项` },
     caps.value.download && { icon: 'download', label: '下载', action: 'download' },
     caps.value.download && targets(file).some(item => item.isDir) && { icon: 'download', label: '下载（跳过同名文件夹）', action: 'download-skip' },
     caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
@@ -1815,12 +1880,11 @@ function onCtx(e, file) {
     { icon: 'copy', label: '复制文件名', action: 'copyname' },
     { icon: 'info', label: '属性', action: 'detail' },
   ].filter(Boolean)
-  menu.value = { x: e.clientX, y: e.clientY, file, items: list }
+  menu.value = { ...menuState, items: list }
 }
 
 function onMenuSelect(action) {
-  const file = menu.value.file
-  const list = targets(file)
+  const { file, files: list } = menu.value
   const ids = list.map((f) => f.file_id)
   menu.value = null
   switch (action) {
@@ -1838,7 +1902,7 @@ function onMenuSelect(action) {
     case 'clipboard-paste': pasteFiles(); break
     case 'open': openFile(file); break
     case 'share': openShareDialog(list); break
-    case 'fav': toggleFav(file); break
+    case 'fav': toggleFav(file, list); break
     case 'rename':
       if (list.length !== 1) { emit('toast', '单次只能重命名单个文件', 'error'); return }
       modalFile.value = file
@@ -1846,7 +1910,7 @@ function onMenuSelect(action) {
       modal.value = 'rename'
       break
     case 'renamemulti':
-      modalFile.value = [...selected.value]
+      modalFile.value = list
       modal.value = 'renamemulti'
       break
     case 'move': modalFile.value = list; modal.value = 'movedir'; break
@@ -1867,7 +1931,7 @@ function onMenuSelect(action) {
 // ---------- 弹窗动作 ----------
 async function doMkdir() {
   const name = inputText.value.trim()
-  if (!name || modalBusy.value) return
+  if (!name || modalBusy.value || mode.value !== 'list' || !caps.value.createFolder) return
   modalBusy.value = true
   try {
     if (await run(async () => {
@@ -1996,7 +2060,7 @@ function ensureUploadDestination(destination) {
   emit('toast', '上传目标已切换，请重新选择文件', 'warn')
   return false
 }
-watch(() => [uid.value, did.value, dirId.value, mode.value], () => {
+watch([uid, did, dirId, mode], () => {
   if (conflictModal.value) conflictModal.value.onPolicy(null)
 })
 
@@ -2152,6 +2216,7 @@ function trashSelected() {
 function openFav(f) {
   if (f.file) f = favoriteFile(f)
   if (f.isDir) {
+    searchReturn.value = null
     mode.value = 'list'
     pathStack.value = [{ id: f.file_id, name: f.name }]
     dirId.value = f.file_id
@@ -2180,13 +2245,13 @@ function onTreeCtx(e, node) {
     { icon: 'refresh', label: '刷新', action: 'treerefresh' },
     { sep: true },
     caps.value.createShare && { icon: 'share', label: '分享', action: 'share' },
-    { icon: 'star', label: '加入收藏', action: 'fav' },
+    { icon: 'star', label: isFav(file) ? '移出收藏' : '加入收藏', action: 'fav' },
     { sep: true },
     !isRoot && caps.value.rename && { icon: 'pencil', label: '重命名', action: 'rename' },
     !isRoot && caps.value.recycleBin && { icon: 'trash', label: '移入回收站', danger: true, action: 'trash' },
     { icon: 'info', label: '属性', action: 'detail' },
   ].filter(Boolean)
-  menu.value = { x: e.clientX, y: e.clientY, file, items }
+  menu.value = { x: e.clientX, y: e.clientY, file, files: [file], items }
 }
 
 // ---------- 文件夹悬停预览 ----------
@@ -2260,6 +2325,7 @@ function onKey(e) {
   if (tag === 'button' && !(toolbarButton && (e.code === 'F5' || e.code === 'KeyF' || e.code === 'Escape'))) return
   const fileListFocused = !!listEl.value && e.target === listEl.value
   const shortcut = matchShortcut(e, 'pan')
+  if (mode.value === 'trash' && hasIntegratedTrash.value && !['pan:refresh', 'pan:home', 'pan:search'].includes(shortcut?.id)) return
   if (shortcut) {
     switch (shortcut.id) {
       case 'pan:clear-selection':
@@ -2274,11 +2340,11 @@ function onKey(e) {
       case 'pan:refresh': refreshFromToolbar(); break
       case 'pan:up': if (mode.value !== 'list' || !pathStack.value.length) return; goUp(); break
       case 'pan:search': if (!caps.value.search) return; enterSearch(); break
-      case 'pan:new-folder': if (!caps.value.createFolder) return; inputText.value = ''; modal.value = 'mkdir'; break
+      case 'pan:new-folder': if (mode.value !== 'list' || !caps.value.createFolder) return; openMkdirModal(); break
       case 'pan:upload': if (!caps.value.upload || mode.value !== 'list') return; pickUploadFiles(); break
       case 'pan:home': goHome(); break
       case 'pan:rename':
-        if (selected.value.length !== 1 || !caps.value.rename) return
+        if (mode.value === 'trash' || selected.value.length !== 1 || !caps.value.rename) return
         modalFile.value = selected.value[0]; inputText.value = selected.value[0].name; modal.value = 'rename'
         break
       case 'pan:delete':
@@ -2286,7 +2352,7 @@ function onKey(e) {
         if (caps.value.recycleBin) trashSelected()
         else if (caps.value.permanentDelete) confirmDeleteSelected()
         break
-      case 'pan:share': if (!selected.value.length || !caps.value.createShare) return; openShareModal(); break
+      case 'pan:share': if (mode.value === 'trash' || !selected.value.length || !caps.value.createShare) return; openShareModal(); break
       case 'pan:open':
         if (fileListFocused && focusedFileIndex.value >= 0) {
           if (focusedOptionId.value) onRowOpen(listShown.value[focusedFileIndex.value])
@@ -2334,7 +2400,14 @@ function onKey(e) {
   }
 }
 
-watch(() => [props.account?.user_id || '', props.account?.drive_id || '', rootKey.value], ([nextUid, nextDid]) => {
+watch([uid, did, rootKey], () => {
+  searchReturn.value = null
+  trashGeneration++
+  integratedTrashRecords.value = []
+  enterpriseTrashSnapshot.value = null
+  integratedTrashBusy.value = false
+  integratedTrashError.value = ''
+  restoreError.value = ''
   const a = props.account
   ++columnLoadSeq
   columnSnapshots.value = {}
@@ -2366,7 +2439,7 @@ watch(() => [props.account?.user_id || '', props.account?.drive_id || '', rootKe
   thumbErrors.clear()
   // 恢复该账号上次浏览位置；没有记录时回根目录
   const saved = (getPrefs().panLocations || {})[a.user_id + props.locationKey]
-  if (saved && saved.dirId && saved.dirId !== rootKey.value) {
+  if (saved?.dirId && saved.dirId !== rootKey.value && (!saved.driveId || saved.driveId === did.value) && (!saved.rootKey || saved.rootKey === rootKey.value)) {
     mode.value = 'list'
     keyword.value = ''
     submittedSearchQuery.value = ''
@@ -2450,6 +2523,7 @@ defineExpose({
   snapshot,
   invalidateDirectories,
   navigate: async location => {
+    searchReturn.value = null
     mode.value = 'list'; selected.value = []; keyword.value = ''; submittedSearchQuery.value = ''
     dirId.value = location.dirId || rootKey.value
     pathStack.value = Array.isArray(location.path) ? location.path.map(part => ({ id: part.id, name: part.name })) : dirId.value === rootKey.value ? [] : [{ id: dirId.value, name: location.name || '目录' }]
@@ -2759,16 +2833,18 @@ onBeforeUnmount(() => {
           <nav class="pathbar" aria-label="当前位置">
             <div class="pathbar-crumbs">
               <template v-if="mode === 'list'">
+                <button v-if="searchReturn" type="button" class="crumb" title="返回搜索结果" @click="returnToSearch">搜索结果</button>
+                <span v-if="searchReturn && !searchReturn.partial" aria-hidden="true">›</span>
                 <template v-for="(c, i) in crumbs" :key="c.id + i">
                   <span v-if="i" class="crumb-sep" aria-hidden="true">/</span>
-                  <button type="button" class="crumb" :aria-current="i === crumbs.length - 1 ? 'location' : undefined" @click="goCrumb(i)">{{ c.name }}</button>
+                  <button v-if="i || !searchReturn?.partial" type="button" class="crumb" :aria-current="i === crumbs.length - 1 ? 'location' : undefined" @click="goCrumb(i)">{{ c.name }}</button>
                 </template>
               </template>
               <template v-else>
                 <button type="button" class="crumb" @click="goHome">{{ rootTitle }}</button><span class="crumb-sep" aria-hidden="true">/</span><span class="crumb" aria-current="location">{{ modeTitle }}</span>
               </template>
             </div>
-            <button v-if="mode === 'list'" type="button" class="pathbar-copy" title="复制当前路径" aria-label="复制当前路径" @click="copyCurrentPath">
+            <button v-if="mode === 'list' && !searchReturn?.partial" type="button" class="pathbar-copy" title="复制当前路径" aria-label="复制当前路径" @click="copyCurrentPath">
               <UiIcon name="copy" :size="13" />
             </button>
           </nav>
@@ -2790,7 +2866,7 @@ onBeforeUnmount(() => {
                 <button v-if="caps.upload" class="tbtn primary" title="上传文件 (Ctrl+U)" aria-label="上传文件" @click="pickUploadFiles"><UiIcon name="upload" :size="15" /><span class="pan-compact-label">上传</span></button>
                 <div v-if="caps.upload || caps.createFolder" class="tbtn-group">
                   <button v-if="caps.upload" class="tbtn" title="上传文件夹" aria-label="上传文件夹" @click="pickUploadFolder"><UiIcon name="folder-plus" :size="15" /><span class="pan-compact-label">传目录</span></button>
-                  <button v-if="caps.createFolder" class="tbtn" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" @click="inputText = ''; modal = 'mkdir'"><UiIcon name="plus" :size="15" /><span class="pan-compact-label">新建</span></button>
+                  <button v-if="caps.createFolder" class="tbtn" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" @click="openMkdirModal"><UiIcon name="plus" :size="15" /><span class="pan-compact-label">新建</span></button>
                 </div>
                 <div v-if="fileClipboard" class="tbtn-group">
                   <button class="tbtn" :disabled="clipboardBusy || !!fileClipboard.jobId" title="粘贴到当前目录 (Ctrl/⌘+V)" @click="pasteFiles()"><UiIcon name="copy" :size="15" />粘贴 {{ fileClipboard.files.length }}</button>
@@ -2807,14 +2883,14 @@ onBeforeUnmount(() => {
                       class="search-quick"
                       v-model="keyword"
                       aria-label="搜索当前网盘文件"
-                      placeholder="搜索文件 (Enter)"
+                      placeholder="当前盘在线搜索 (Enter)"
                       @keydown="onSearchKey"
                     />
                     <button type="button" class="sq-clear" title="退出搜索" aria-label="退出搜索" @click="exitToolbarSearch"><UiIcon name="close" :size="13" /></button>
                   </form>
                   <div class="tbtn-group icon-group">
                     <button class="tbtn icon pan-refresh" :aria-disabled="refreshBusy" :aria-busy="refreshBusy" title="刷新 (F5)" aria-label="刷新" @click="refreshFromToolbar"><UiIcon name="refresh" :size="15" /></button>
-                    <button v-if="caps.search && mode !== 'search'" ref="searchButton" class="tbtn icon" title="全盘搜索 (Ctrl/⌘+F)" aria-label="全盘搜索" @click="enterSearch"><UiIcon name="search" :size="15" /></button>
+                    <button v-if="caps.search && mode !== 'search'" ref="searchButton" class="tbtn icon" title="当前盘在线搜索 (Ctrl/⌘+F)" aria-label="当前盘在线搜索" @click="enterSearch"><UiIcon name="search" :size="15" /></button>
                     <button v-if="caps.offlineDownload && mode === 'list'" class="tbtn icon" title="云离线下载" aria-label="云离线下载" @click="inputText = ''; modal = 'offline'"><UiIcon name="cloud-down" :size="15" /></button>
                   </div>
                 </div>
@@ -2833,12 +2909,12 @@ onBeforeUnmount(() => {
               <div class="toppanbtn pan-selection-actions" v-if="mode !== 'trash'">
                 <button v-if="caps.download" class="tbtn primary" @click="doDownload()"><UiIcon name="download" :size="15" />下载</button>
                 <div class="tbtn-group">
-                  <button v-if="caps.createShare" class="tbtn" title="分享 (Ctrl+Shift+S)" @click="openShareModal"><UiIcon name="share" :size="15" />分享</button>
-                  <button v-if="caps.rename" class="tbtn" :title="selectedCount === 1 ? '重命名 (F2)' : '批量重命名'" @click="openRenameSelected"><UiIcon name="pencil" :size="15" />重命名</button>
+                  <button v-if="!dual && caps.createShare" class="tbtn" title="分享 (Ctrl+Shift+S)" @click="openShareModal"><UiIcon name="share" :size="15" />分享</button>
+                  <button v-if="!dual && caps.rename" class="tbtn" :title="selectedCount === 1 ? '重命名 (F2)' : '批量重命名'" @click="openRenameSelected"><UiIcon name="pencil" :size="15" />重命名</button>
                   <button v-if="caps.move" class="tbtn" title="移动到" @click="modalFile = [...selected]; modal = 'movedir'"><UiIcon name="move" :size="15" />移动</button>
                   <button v-if="caps.copy" class="tbtn" title="复制到" @click="modalFile = [...selected]; modal = 'copydir'"><UiIcon name="copy" :size="15" />复制</button>
-                  <button class="tbtn" :title="allSelectedFav ? '移出收藏' : '加入收藏'" @click="toggleFav(selected[0])"><UiIcon name="star" :size="15" />{{ allSelectedFav ? '取藏' : '收藏' }}</button>
-                  <button v-if="canMigrate" class="tbtn" title="迁移到其他网盘" @click="openMigrateSelected"><UiIcon name="migrate" :size="15" />迁移</button>
+                  <button v-if="!dual" class="tbtn" :title="allSelectedFav ? '移出收藏' : '加入收藏'" @click="toggleFav(selected[0])"><UiIcon name="star" :size="15" />{{ allSelectedFav ? '取藏' : '收藏' }}</button>
+                  <button v-if="!dual && canMigrate" class="tbtn" title="迁移到其他网盘" @click="openMigrateSelected"><UiIcon name="migrate" :size="15" />迁移</button>
                 </div>
                 <button v-if="caps.recycleBin" class="tbtn danger" title="移入回收站 (Delete)" @click="trashSelected"><UiIcon name="trash" :size="15" />删除</button>
                 <button v-else-if="caps.permanentDelete" class="tbtn danger" title="彻底删除 (Delete)" @click="confirmDeleteSelected"><UiIcon name="trash" :size="15" />删除</button>
@@ -2873,6 +2949,10 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div v-if="restoreError" class="directory-stale" role="alert">
+              <span>{{ restoreError }}</span>
+              <button type="button" @click="restoreError = ''">关闭</button>
+            </div>
             <div v-if="integratedTrashError" class="directory-stale" role="alert">
               <UiIcon name="warning" :size="14" />
               <span>{{ integratedTrashError }}</span>
@@ -2938,6 +3018,7 @@ onBeforeUnmount(() => {
           </div>
 
           <template v-else>
+          <div v-if="mode === 'search' && searchNotice" class="directory-stale" role="note" :title="searchNotice"><span>{{ searchNotice }}</span></div>
           <div v-if="staleError" class="directory-stale" role="status" :title="staleError">
             <UiIcon name="warning" :size="14" />
             <span>刷新失败，当前显示为本地缓存</span>

@@ -22,6 +22,8 @@ import TransferView from '../views/TransferView.vue'
 
 const api = vi.hoisted(() => ({
   listDir: vi.fn().mockResolvedValue([]),
+  listDeletionHistory: vi.fn(),
+  restoreDeletionHistory: vi.fn(),
   listTrash: vi.fn().mockResolvedValue([]),
   search: vi.fn().mockResolvedValue([]),
   listDirSilently: vi.fn((...args) => api.listDir(...args)),
@@ -229,6 +231,127 @@ describe('迁移检查', () => {
   })
 })
 
+describe('文件目标与视图边界', () => {
+  const account = { user_id: 'test:user', drive_id: 'drive' }
+  const folder = { file_id: 'a', name: 'A', isDir: true }
+  const file = { file_id: 'b', name: 'B.jpg', isDir: false }
+  const other = { file_id: 'c', name: 'C.jpg', isDir: false }
+  async function setup(caps, list = [folder, file, other]) {
+    api.capsOf.mockReturnValue(caps)
+    api.listDir.mockImplementation(async (user, drive, id) => id === 'root' ? list : [])
+    const wrapper = mountAttached(PanView, { props: { account } })
+    await flushPromises()
+    return wrapper
+  }
+  async function openTrash(wrapper) {
+    await wrapper.findAll('.tree-node').find(node => node.text().includes('回收站')).trigger('click')
+    await flushPromises()
+  }
+  it('目录树右键只处理节点，列表菜单保留打开时的多选范围', async () => {
+    const wrapper = await setup({ recycleBin: true })
+    const rows = wrapper.findAll('.fileitem')
+    await rows[0].trigger('click')
+    await rows[1].trigger('click', { ctrlKey: true })
+    await wrapper.findAll('.tree-node').find(node => node.text() === 'A').trigger('contextmenu')
+    const trash = () => [...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('移入回收站')).click()
+    trash()
+    await flushPromises()
+    expect(api.trash).toHaveBeenLastCalledWith(account.user_id, account.drive_id, ['a'])
+    const remaining = wrapper.findAll('.fileitem')
+    await remaining[0].trigger('click')
+    await remaining[1].trigger('click', { ctrlKey: true })
+    await remaining[0].trigger('contextmenu')
+    expect(document.querySelector('.ctx-header').textContent).toContain('2 项')
+    wrapper.vm.selected = [other]
+    trash()
+    await flushPromises()
+    expect(api.trash).toHaveBeenLastCalledWith(account.user_id, account.drive_id, ['b', 'c'])
+  })
+  it('区间选择排序后勾选、无障碍状态、计数和删除请求一致', async () => {
+    const wrapper = await setup({ recycleBin: true })
+    const rows = wrapper.findAll('.fileitem')
+    await rows[0].trigger('click')
+    await rows[1].trigger('click', { shiftKey: true })
+    await wrapper.get('.filename.head-sort-btn').trigger('click')
+    expect(wrapper.findAll('.fileitem.selected[aria-selected=true] .btn-check.on')).toHaveLength(2)
+    expect(wrapper.get('.pan-file-toolbar').text()).toContain('已选 2 项')
+    await wrapper.get('.pan-file-toolbar .danger').trigger('click')
+    expect(api.trash).toHaveBeenLastCalledWith(account.user_id, account.drive_id, ['a', 'b'])
+  })
+  it('相同账号资料刷新保留选择和弹窗，真正切换空间时关闭', async () => {
+    const wrapper = await setup({ rename: true })
+    await wrapper.get('.fileitem').trigger('click')
+    await wrapper.get('.file-list').trigger('keydown', { code: 'F2' })
+    await wrapper.setProps({ account: { ...account, custom_name: '新名称' } })
+    expect(wrapper.findAll('.fileitem.selected')).toHaveLength(1)
+    expect(wrapper.vm.modal).toBe('rename')
+    await wrapper.setProps({ account: { ...account, drive_id: 'other' } })
+    expect(wrapper.vm.modal).toBeNull()
+    expect(wrapper.vm.selected).toHaveLength(0)
+  })
+  it('移入回收站后立即可见，还原后原目录立即可见', async () => {
+    api.listTrash.mockResolvedValue([file])
+    const wrapper = await setup({ recycleBin: true, trashView: true, trashRestore: true }, [file])
+    await wrapper.get('.fileitem').trigger('click')
+    await wrapper.get('.pan-file-toolbar .danger').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.fileitem')).toHaveLength(0)
+    await openTrash(wrapper)
+    await wrapper.get('.fileitem').trigger('click')
+    await wrapper.get('.pan-file-toolbar .primary').trigger('click')
+    await flushPromises()
+    expect(api.restore).toHaveBeenCalledWith(account.user_id, account.drive_id, ['b'])
+    await wrapper.get('.pathbar .crumb').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.fileitem').text()).toContain(file.name)
+  })
+  it('集成回收站保留还原失败原因，切换空间后不显示之前的记录', async () => {
+    const record = { fileId: 'b', name: 'A-only', status: 'deleted', providerType: 'personal', size: 10 }
+    api.listDeletionHistory.mockResolvedValue([record])
+    api.restoreDeletionHistory.mockRejectedValue(new Error('服务拒绝还原'))
+    const wrapper = await setup({ localDeletionHistory: true, trashRestore: true })
+    await openTrash(wrapper)
+    await wrapper.get('.it-row-actions button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('服务拒绝还原')
+    api.listDeletionHistory.mockRejectedValueOnce(new Error('无法读取'))
+    await wrapper.setProps({ account: { ...account, drive_id: 'other' } })
+    await flushPromises()
+    await openTrash(wrapper)
+    expect(wrapper.text()).not.toContain('A-only')
+    expect(wrapper.text()).toContain('读取本地删除记录失败')
+    expect(wrapper.find('.it-row-actions button').exists()).toBe(false)
+  })
+  it('搜索结果使用真实父目录并可返回搜索', async () => {
+    const wrapper = await setup({ search: true })
+    await wrapper.get('.fileitem').trigger('dblclick')
+    await flushPromises()
+    api.search.mockResolvedValue([{ file_id: 'x', name: 'X', isDir: true, parent_file_id: 'y' }])
+    await wrapper.get('[aria-label="当前盘在线搜索"]').trigger('click')
+    await wrapper.get('.search-quick').setValue('X')
+    await wrapper.get('.search-quick').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await wrapper.get('.fileitem').trigger('dblclick')
+    await flushPromises()
+    expect(wrapper.vm.pathStack.map(part => part.id)).toEqual(['y', 'x'])
+    await wrapper.get('.file-list').trigger('keydown', { code: 'Backspace' })
+    expect(wrapper.vm.dirId).toBe('y')
+    await wrapper.get('[title="返回搜索结果"]').trigger('click')
+    expect(wrapper.vm.mode).toBe('search')
+    expect(wrapper.vm.submittedSearchQuery).toBe('X')
+  })
+  it('回收站不触发重命名、新建或分享快捷键', async () => {
+    api.listTrash.mockResolvedValue([file])
+    const wrapper = await setup({ trashView: true, createFolder: true, rename: true, createShare: true })
+    await openTrash(wrapper)
+    await wrapper.get('.fileitem').trigger('click')
+    for (const code of ['F2', 'KeyN', 'KeyS']) {
+      await wrapper.get('.file-list').trigger('keydown', { code, ctrlKey: code !== 'F2', shiftKey: code !== 'F2' })
+      expect(wrapper.vm.modal).toBeNull()
+    }
+  })
+})
+
 describe('网盘工具栏状态', () => {
   const account = { user_id: 'pikpak_toolbar', drive_id: 'drive' }
   const file = { file_id: 'file', name: 'photo.jpg', isDir: false, size: 42 }
@@ -288,8 +411,8 @@ describe('网盘工具栏状态', () => {
     await flushPromises()
     const toolbar = wrapper.get('.pan-file-toolbar')
     expect(toolbar.find('[title="后退 (Backspace)"]').exists()).toBe(false)
-    await toolbar.get('[title="全盘搜索 (Ctrl/⌘+F)"]').trigger('click')
-    expect(toolbar.find('[title="全盘搜索 (Ctrl/⌘+F)"]').exists()).toBe(false)
+    await toolbar.get('[title="当前盘在线搜索 (Ctrl/⌘+F)"]').trigger('click')
+    expect(toolbar.find('[title="当前盘在线搜索 (Ctrl/⌘+F)"]').exists()).toBe(false)
     expect(toolbar.findAll('.search-quick')).toHaveLength(1)
     await toolbar.get('.search-quick').setValue('photo')
     await toolbar.get('.search-quick').trigger('keydown', { key: 'Enter', isComposing: true })
@@ -307,7 +430,7 @@ describe('网盘工具栏状态', () => {
     await wrapper.get('.fileitem').trigger('dblclick')
     await flushPromises()
     const toolbar = wrapper.get('.pan-file-toolbar')
-    const search = () => toolbar.get('[title="全盘搜索 (Ctrl/⌘+F)"]')
+    const search = () => toolbar.get('[title="当前盘在线搜索 (Ctrl/⌘+F)"]')
     await search().trigger('click')
     expect(toolbar.get('button[type="submit"]').element.disabled).toBe(true)
     await toolbar.get('[aria-label="退出搜索"]').trigger('click')
@@ -327,7 +450,7 @@ describe('网盘工具栏状态', () => {
     api.search.mockResolvedValue([file])
     const wrapper = mountAttached(PanView, { props: { account } })
     await flushPromises()
-    await wrapper.get('[title="全盘搜索 (Ctrl/⌘+F)"]').trigger('click')
+    await wrapper.get('[title="当前盘在线搜索 (Ctrl/⌘+F)"]').trigger('click')
     const input = wrapper.get('.search-quick')
     const submit = () => input.trigger('keydown', { key: 'Enter' })
     await input.setValue(' photo ')
@@ -673,7 +796,7 @@ describe('网盘文件选择与目录切换', () => {
     await flushPromises()
     expect(wrapper.find('.skeleton-list').exists()).toBe(false)
     expect(wrapper.text()).toContain('暂无收藏')
-    await wrapper.get('[title="全盘搜索 (Ctrl/⌘+F)"]').trigger('click')
+    await wrapper.get('[title="当前盘在线搜索 (Ctrl/⌘+F)"]').trigger('click')
     await nextTick()
     expect(wrapper.find('.skeleton-list').exists()).toBe(false)
     finishDirectory(files)
@@ -1619,7 +1742,7 @@ describe('关键交互组件', () => {
     await directory.trigger('blur')
     await flushPromises()
     expect(api.SaveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ downloadDir: 'Z:/无效目录' }))
-    const toggle = wrapper.get('[aria-label="最小化到托盘"]')
+    const toggle = wrapper.get('[aria-label="关闭窗口时隐藏到托盘"]')
     const next = toggle.attributes('aria-checked') !== 'true'
     await toggle.trigger('click')
     await flushPromises()

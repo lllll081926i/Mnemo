@@ -191,7 +191,7 @@ onBeforeUnmount(() => { ++loadSeq; ++accountVersion })
 
 <style scoped>
 .directory-list { min-height: 180px; max-height: 300px; overflow-y: auto; overflow-anchor: none; border: 1px solid var(--border-lighter); border-radius: var(--radius-md); padding: 6px; }
-.directory-list .directory-option { margin-bottom: 0; }
+.directory-list .directory-option { min-height: 0; margin-bottom: 0; }
 .directory-list:focus-visible .directory-option[aria-selected="true"] { background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-focus); }
 .directory-up { color: var(--text-tertiary); }
 .directory-crumb { border: 0; background: transparent; font: inherit; }
