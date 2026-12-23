@@ -32,6 +32,9 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.
 	}
 	ids := make([]string, 0, len(displayIDs))
 	for _, fileID := range displayIDs {
+		if space, _ := pan139SpaceID(fileID); space == pan139GroupSpace {
+			return nil, errGroupReadOnly
+		}
 		if space, _ := pan139SpaceID(fileID); space == pan139FamilySpace {
 			return nil, errors.New("移动云盘家庭云暂不支持创建公开分享链接")
 		}

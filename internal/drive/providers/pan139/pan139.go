@@ -68,8 +68,7 @@ const (
 	pan139SpacePrefix   = "pan139:"
 )
 
-// pan139SpaceID separates IDs returned by the two independent 139 APIs.
-// Legacy unqualified IDs are retained as personal-cloud IDs for compatibility.
+// 文件标识按个人云、家庭云和共享群隔离。兼容旧记录中没有前缀的个人云标识。
 func pan139SpaceID(id string) (space, raw string) {
 	v := strings.TrimSpace(id)
 	switch v {
@@ -80,7 +79,7 @@ func pan139SpaceID(id string) (space, raw string) {
 	case "", RootID, "root", "/":
 		return pan139PersonalSpace, "/"
 	}
-	for _, candidate := range []string{pan139PersonalSpace, pan139FamilySpace} {
+	for _, candidate := range []string{pan139PersonalSpace, pan139FamilySpace, pan139GroupSpace} {
 		prefix := pan139SpacePrefix + candidate + ":"
 		if strings.HasPrefix(v, prefix) {
 			return candidate, strings.TrimPrefix(v, prefix)
@@ -132,6 +131,8 @@ func init() {
 		Login: drive.LoginConfig{Notice: "账号、密码或短信验证码发送至中国移动认证服务；个人云与家庭云权限分别由平台判断。", Fields: []drive.LoginField{
 			{Key: "login_mode", Default: "password", Purpose: "mode", Type: "select", Label: "登录方式", Required: true, Options: []drive.LoginOption{{Value: "password", Label: "账号密码"}, {Value: "sms", Label: "短信验证码"}}},
 			{Key: "username", Purpose: "account", Type: "text", Label: "手机号/账号", Required: true},
+			{Key: "group_id", Purpose: "application", Type: "text", Label: "共享群 ID（可选）", Placeholder: "加入共享群后可填，只读挂载"},
+			{Key: "group_root", Purpose: "application", Type: "text", Label: "群根目录 ID（可选）", Placeholder: "他人创建的群请填写目录 ID"},
 			{Key: "password", RequiredModes: []string{"password"}, Modes: []string{"password"}, Purpose: "password", Type: "password", Label: "密码", Required: false},
 			{Key: "sms_code", RequiredModes: []string{"sms"}, Modes: []string{"sms"}, InputMode: "numeric", Purpose: "sms", Type: "text", Label: "短信验证码", Required: false},
 			{Key: "authorization", Multiline: true, Hidden: true, Purpose: "token", Type: "text", Label: "Authorization（可选，粘贴直接登录）", Required: false},
@@ -624,7 +625,11 @@ func (d *Driver) familyPostTo(ctx context.Context, c drive.Context, host, pathna
 	}
 	randStr := randomHex(8)
 	ts := formatTs()
-	headers := familyMcloudHeaders(cr.authorization, ts, randStr, calSign(string(body), ts, randStr))
+	buildHeaders := familyMcloudHeaders
+	if strings.HasPrefix(pathname, "/orchestration/group-rebuild/") {
+		buildHeaders = mcloudHeaders
+	}
+	headers := buildHeaders(cr.authorization, ts, randStr, calSign(string(body), ts, randStr))
 	headers["Content-Type"] = "application/json;charset=UTF-8"
 	resp, err := hc.Do(ctx, http.MethodPost, strings.TrimSuffix(host, "/")+"/"+strings.TrimPrefix(pathname, "/"), headers, strings.NewReader(string(body)))
 	if err != nil {
@@ -1015,9 +1020,16 @@ type pan139UploadSession struct {
 // ListPage lists one page.
 func (d *Driver) ListPage(ctx context.Context, c drive.Context, parentID, marker string) ([]model.File, string, error) {
 	if parentID == RootID || parentID == "" || parentID == "root" || parentID == "/" {
+		group := configuredGroup(c)
 		if c.Token != nil {
 			_, err := d.discoverPan139FamilyCloudID(ctx, c)
 			if errors.Is(err, errPan139NoFamily) {
+				if group.ID != "" {
+					if marker != "" {
+						return nil, "", nil
+					}
+					return append(pan139RootEntries(c.DriveID)[:1], group.entry(c.DriveID)), "", nil
+				}
 				return d.ListPage(ctx, c, Pan139PersonalRoot, marker)
 			}
 			if err != nil {
@@ -1027,9 +1039,16 @@ func (d *Driver) ListPage(ctx context.Context, c drive.Context, parentID, marker
 		if marker != "" {
 			return nil, "", nil
 		}
-		return pan139RootEntries(c.DriveID), "", nil
+		roots := pan139RootEntries(c.DriveID)
+		if group.ID != "" {
+			roots = append(roots, group.entry(c.DriveID))
+		}
+		return roots, "", nil
 	}
 	space, rawParent := pan139SpaceID(parentID)
+	if space == pan139GroupSpace {
+		return d.groupPage(ctx, c, parentID, marker)
+	}
 	if space == pan139FamilySpace {
 		return d.listFamilyPage(ctx, c, rawParent, marker)
 	}
@@ -1059,7 +1078,7 @@ func (d *Driver) ListPage(ctx context.Context, c drive.Context, parentID, marker
 		f := mapFile(it, c.DriveID, parentID)
 		f.FileID = pan139FileID(pan139PersonalSpace, f.FileID)
 		f.ParentFileID = parentID
-		if parentID == Pan139PersonalRoot && pan139FamilyUnavailable(c) {
+		if parentID == Pan139PersonalRoot && pan139FamilyUnavailable(c) && configuredGroup(c).ID == "" {
 			f.ParentFileID = RootID
 		}
 		items = append(items, f)
@@ -1152,6 +1171,9 @@ func pan139PersonalIDs(ids []string) ([]string, error) {
 	rawIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		space, raw := pan139SpaceID(id)
+		if space == pan139GroupSpace {
+			return nil, errGroupReadOnly
+		}
 		if space == pan139FamilySpace {
 			return nil, errors.New("移动云盘家庭云暂不支持此文件操作")
 		}
@@ -1201,6 +1223,9 @@ func (d *Driver) Detail(ctx context.Context, c drive.Context, fileID string) (*f
 // DownloadInfo returns the download URL.
 func (d *Driver) DownloadInfo(ctx context.Context, c drive.Context, fileID string) (string, int64, error) {
 	space, rawID := pan139SpaceID(fileID)
+	if space == pan139GroupSpace {
+		return d.groupDownload(ctx, c, fileID)
+	}
 	if space == pan139FamilySpace {
 		return d.familyDownloadInfo(ctx, c, fileID, rawID)
 	}
@@ -1263,6 +1288,9 @@ func (d *Driver) familyDownloadInfo(ctx context.Context, c drive.Context, fileID
 
 func (d *Driver) Mkdir(ctx context.Context, c drive.Context, parentID, name string) (*drive.MkdirResult, error) {
 	space, rawParent := pan139SpaceID(parentID)
+	if space == pan139GroupSpace {
+		return nil, errGroupReadOnly
+	}
 	if space == pan139FamilySpace {
 		return d.familyMkdir(ctx, c, rawParent, name)
 	}
@@ -1292,6 +1320,9 @@ func (d *Driver) Mkdir(ctx context.Context, c drive.Context, parentID, name stri
 
 func (d *Driver) Rename(ctx context.Context, c drive.Context, fileID, name string) (*drive.RenameResult, error) {
 	space, rawID := pan139SpaceID(fileID)
+	if space == pan139GroupSpace {
+		return nil, errGroupReadOnly
+	}
 	if space == pan139FamilySpace {
 		return d.familyRename(ctx, c, fileID, rawID, name)
 	}
@@ -1346,6 +1377,20 @@ func (d *Driver) GetInfo(ctx context.Context, c drive.Context, fileID string) (a
 }
 
 func (d *Driver) GetFile(ctx context.Context, c drive.Context, fileID string) (*model.File, error) {
+	if space, _ := pan139SpaceID(fileID); space == pan139GroupSpace {
+		group := configuredGroup(c)
+		if _, err := group.parse(fileID); err != nil {
+			return nil, err
+		}
+		root := group.entry(c.DriveID)
+		if fileID == root.FileID {
+			return &root, nil
+		}
+		if f, ok := drive.CachedFile(c.UserID, c.DriveID, fileID); ok {
+			return &f, nil
+		}
+		return nil, errors.New("请先打开共享群文件所在目录")
+	}
 	if fileID == RootID || fileID == "/" || fileID == "root" {
 		return &model.File{DriveID: c.DriveID, FileID: RootID, Name: "移动云盘", NameSearch: "移动云盘", IsDir: true, Icon: "iconfile-folder"}, nil
 	}
@@ -1374,7 +1419,7 @@ func (d *Driver) GetFile(ctx context.Context, c drive.Context, fileID string) (*
 	}
 	if parentID == "/" || parentID == "root" {
 		parentID = Pan139PersonalRoot
-		if pan139FamilyUnavailable(c) {
+		if pan139FamilyUnavailable(c) && configuredGroup(c).ID == "" {
 			parentID = RootID
 		}
 	}
@@ -1384,6 +1429,9 @@ func (d *Driver) GetFile(ctx context.Context, c drive.Context, fileID string) (*
 }
 
 func (d *Driver) GetFileFresh(ctx context.Context, c drive.Context, fileID string) (*model.File, error) {
+	if space, _ := pan139SpaceID(fileID); space == pan139GroupSpace {
+		return nil, errors.New("共享群不提供独立文件校验，请刷新目录")
+	}
 	if space, _ := pan139SpaceID(fileID); space == pan139FamilySpace && fileID != Pan139FamilyRoot {
 		return nil, errors.New("移动云盘家庭云缺少文件所属目录，请刷新目录后重试")
 	}
@@ -1498,6 +1546,9 @@ func (d *Driver) Move(ctx context.Context, c drive.Context, refs []drive.FileRef
 		return nil, errors.New("pan139: 根目录不支持移动")
 	}
 	targetSpace, rawTarget := pan139SpaceID(toParentID)
+	if targetSpace == pan139GroupSpace {
+		return nil, errGroupReadOnly
+	}
 	if targetSpace == pan139FamilySpace {
 		return nil, errors.New("移动云盘暂不支持在个人云与家庭云之间移动")
 	}
@@ -1529,6 +1580,9 @@ func (d *Driver) Copy(ctx context.Context, c drive.Context, refs []drive.FileRef
 		return nil, errors.New("pan139: 根目录不支持复制")
 	}
 	targetSpace, rawTarget := pan139SpaceID(toParentID)
+	if targetSpace == pan139GroupSpace {
+		return nil, errGroupReadOnly
+	}
 	if targetSpace == pan139FamilySpace {
 		return nil, errors.New("移动云盘暂不支持在个人云与家庭云之间复制")
 	}
@@ -1712,6 +1766,9 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		return errors.New("pan139: 上传文件路径为空")
 	}
 	space, rawParent := pan139SpaceID(ui.Info.ParentFileID)
+	if space == pan139GroupSpace {
+		return errGroupReadOnly
+	}
 	if space == pan139FamilySpace {
 		return d.familyUpload(ctx, c, ui, rawParent)
 	}
@@ -1895,6 +1952,9 @@ func (d *Driver) RapidUploadByHash(ctx context.Context, c drive.Context, req dri
 		return nil, errors.New("pan139: 文件大小不能为负数")
 	}
 	space, rawParent := pan139SpaceID(req.ParentID)
+	if space == pan139GroupSpace {
+		return nil, errGroupReadOnly
+	}
 	if space == pan139FamilySpace {
 		return nil, errors.New("移动云盘家庭云暂不支持秒传")
 	}
@@ -1957,7 +2017,7 @@ func (d *Driver) ResolveTransferHash(ctx context.Context, c drive.Context, fileI
 		return "", nil
 	}
 	space, rawID := pan139SpaceID(fileID)
-	if space == pan139FamilySpace {
+	if space == pan139FamilySpace || space == pan139GroupSpace {
 		return "", nil
 	}
 	raw, err := d.personalPost(ctx, c, "/file/get", map[string]any{"fileId": fileRequestID(rawID)})
@@ -2197,6 +2257,10 @@ func deletePan139LoginState(username string) {
 
 // authLogin handles Authorization, password login, or the second-step SMS login.
 func authLogin(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, error) {
+	group, err := parseGroupConfig(req.Config)
+	if err != nil {
+		return nil, err
+	}
 	authorization := strings.TrimSpace(req.Config["authorization"])
 	username := strings.TrimSpace(req.Config["username"])
 	if authorization == "" {
@@ -2250,6 +2314,9 @@ func authLogin(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, er
 		name = uid
 	}
 	stored := map[string]any{"authorization": next, "account": account, "personalCloudHost": host}
+	if group.ID != "" {
+		stored["group"] = group
+	}
 	if u := req.Config["username"]; u != "" {
 		stored["username"] = u
 		stored["password"] = req.Config["password"]
