@@ -481,7 +481,7 @@ func (m *Manager) controlFolderChildren(id, action string) {
 		case "cancel":
 			m.Cancel(childID)
 		case "remove":
-			m.Remove(childID)
+			_ = m.removeTask(childID)
 		}
 	}
 }

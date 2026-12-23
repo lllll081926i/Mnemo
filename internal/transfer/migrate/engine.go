@@ -740,6 +740,9 @@ func (e *Engine) spoolMigrate(ctx context.Context, job *Job, srcFile *model.File
 	if err := handler(ctx, ui); err != nil {
 		return errors.Join(fmt.Errorf("目标上传回执未确认，已保留来源: %w", err), e.setCommitState(job, srcFile.FileID, "unknown"))
 	}
+	if strings.TrimSpace(ui.Upload.FileID) == "" {
+		return errors.Join(errors.New("目标上传回执缺少文件 ID，已保留来源，请核对目标目录"), e.setCommitState(job, srcFile.FileID, "unknown"))
+	}
 	if job.Items != nil {
 		item := job.Items[srcFile.FileID]
 		item.TargetID = ui.Upload.FileID

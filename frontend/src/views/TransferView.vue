@@ -25,7 +25,7 @@ import TransferMigrateRow from '../components/TransferMigrateRow.vue'
 import TransferMigrateDetails from '../components/TransferMigrateDetails.vue'
 import { downProgress, downTaskStatus } from '../download-display'
 import { taskErrorText, notifyTransferFailure, notifyMigrateFailure } from '../task-notices'
-import { mergeLiveTasks } from '../transfer-refresh'
+import { downloadBatchTargets, mergeLiveTasks } from '../transfer-refresh'
 
 const props = defineProps({
   accounts: { type: Array, default: () => [] },
@@ -337,7 +337,7 @@ const flatDownloadItems = computed(() => {
   for (const task of downloads.value) {
     if (task.isDir) {
       const children = groupChildrenByID.value.get(task.id)
-      if (!children || children.length === 0) result.push(task)
+      if (!children?.length || (task.status !== 'completed' && children.every(c => c.status === 'completed'))) result.push(task)
       continue
     }
     result.push(task)
@@ -416,7 +416,7 @@ const downloadSummary = computed(() => {
 })
 
 function folderGroupPausable(section) {
-  return section.items.some(t => t.status === 'downloading' || t.status === 'queued')
+  return ['downloading', 'queued'].includes(section.parent.status) || section.items.some(t => t.status === 'downloading' || t.status === 'queued')
 }
 function folderGroupResumable(section) {
   return section.items.some(t => t.status === 'paused' || t.status === 'failed')
@@ -425,7 +425,8 @@ async function pauseFolderGroup(section) {
   await pauseTask(section.parent)
 }
 async function resumeFolderGroup(section) {
-  await resumeTask(section.parent)
+  const tasks = downloadBatchTargets([section.parent, ...section.items], true)
+  await runDownloadBatch(tasks, ResumeDownload, 'queued', '已恢复文件夹下载', '恢复', 'success')
 }
 function removeFolderGroup(section) {
   const hasRunning = section.items.some(t => t.status === 'downloading' || t.status === 'queued')
@@ -469,11 +470,11 @@ function onItemClick(e, id) {
   else selectedIds.value = new Set([id])
 }
 const selectedTasks = computed(() => activeDownloads.value.filter((t) => selectedIds.value.has(t.id)))
-const resumableDownloads = computed(() => activeDownloads.value.filter((task) => task.status === 'paused' || task.status === 'failed'))
-const pausableDownloads = computed(() => activeDownloads.value.filter((task) => task.status === 'downloading' || task.status === 'queued'))
+const resumableDownloads = computed(() => downloadBatchTargets(byAccount(downloads.value), true))
+const pausableDownloads = computed(() => downloadBatchTargets(byAccount(downloads.value)))
 const resumableSelected = computed(() => selectedTasks.value.filter((task) => task.status === 'paused' || task.status === 'failed'))
 const pausableSelected = computed(() => selectedTasks.value.filter((task) => task.status === 'downloading' || task.status === 'queued'))
-const removableSelected = computed(() => selectedTasks.value.filter((task) => task.status !== 'completed'))
+const removableSelected = computed(() => selectedTasks.value.filter((task) => task.status !== 'completed' && !task.groupId))
 
 // ---------- 核心操作（全部配备即时乐观响应与回滚） ----------
 
@@ -518,16 +519,14 @@ function cancelTask(t) {
 
 // 优先下载
 function prioritizeTask(t) {
-  askConfirm('优先下载此任务将暂停其他任务，是否继续？', async () => {
-    const origMap = new Map(activeDownloads.value.map((x) => [x.id, x.status]))
-    activeDownloads.value.forEach((x) => { if (x.id !== t.id && x.status === 'downloading') x.status = 'paused' })
-    t.status = 'downloading'
+  if (t.isDir || t.groupId) return
+  askConfirm('将暂停所有账号的其他独立下载，文件夹下载保持原状。是否继续？', async () => {
     try {
-      await PrioritizeDownload(t.id)
+      const count = await PrioritizeDownload(t.id)
       await refresh()
-      emit('toast', '已优先下载该任务（其他已暂停）', 'success')
+      if (!Number.isInteger(count) || count < 0) return emit('toast', '任务状态已变化，未执行优先下载', 'warn')
+      emit('toast', `已优先下载，暂停了 ${count} 个其他独立任务`, 'success')
     } catch (e) {
-      activeDownloads.value.forEach((x) => { if (origMap.has(x.id)) x.status = origMap.get(x.id) })
       await refresh()
       emit('toast', '操作失败: ' + String(e), 'error')
     }
@@ -840,16 +839,18 @@ const ctxItems = computed(() => {
     if (t.localPath) items.push({ icon: 'play', label: '打开文件', action: 'open' })
     if (t.localPath) items.push({ icon: 'folder', label: '打开所在目录', action: 'reveal' })
     items.push({ icon: 'link', label: '复制链接', disabled: !t.url, action: 'copy' })
-    items.push({ sep: true })
-    items.push({ icon: 'trash', label: '删除记录', danger: true, action: 'remove' })
+    if (!t.groupId) {
+      items.push({ sep: true })
+      items.push({ icon: 'trash', label: '删除记录', danger: true, action: 'remove' })
+    }
     return items
   }
   const resumable = targets.filter((task) => task.status === 'paused' || task.status === 'failed').length
   const pausable = targets.filter((task) => task.status === 'downloading' || task.status === 'queued').length
-  const removable = targets.filter((task) => task.status !== 'completed').length
+  const removable = targets.filter((task) => task.status !== 'completed' && !task.groupId).length
   if (resumable) items.push({ icon: 'play', label: resumable > 1 ? `继续 (${resumable})` : '继续', action: 'resume' })
   if (pausable) items.push({ icon: 'pause', label: pausable > 1 ? `暂停 (${pausable})` : '暂停', action: 'pause' })
-  if (targets.some((x) => x.status !== 'completed'))
+  if (!t.isDir && !t.groupId && targets.length === 1)
     items.push({ icon: 'priority', label: '优先下载', action: 'prioritize' })
   if (removable) items.push({ icon: 'x-circle', label: removable > 1 ? `移除 (${removable})` : '移除', danger: true, action: 'cancel' })
   if (t.localPath) items.push({ icon: 'folder', label: '打开所在目录', action: 'reveal' })
@@ -1570,7 +1571,8 @@ onBeforeUnmount(() => {
                     <UiIcon v-if="copiedLinkMap[t.id]" name="check" :size="14" class="icon-check-pop" />
                     <UiIcon v-else name="link" :size="14" />
                   </button>
-                  <button class="btn-circle danger" title="删除记录" @click="removeTask(t)"><UiIcon name="trash" :size="14" /></button>
+                  <button v-if="!t.groupId" class="btn-circle danger" title="删除记录" @click="removeTask(t)"><UiIcon name="trash" :size="14" /></button>
+                  <button v-else-if="folderParentByID.get(t.groupId)?.status === 'completed'" class="btn-circle danger" title="删除整组下载记录" @click="askConfirm('删除整个文件夹的下载记录？本地文件将保留。', () => removeTask(folderParentByID.get(t.groupId)), { title: '删除整组记录', danger: true })"><UiIcon name="trash" :size="14" /></button>
                 </div>
               </div>
             <div v-if="doneDownloads.length > renderedDoneDownloads.length" class="history-load-more">
@@ -1601,18 +1603,17 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </div>
-          <div class="toppanarea">
+          <div class="toppanarea upload-heading">
             <div class="sel-all-wrap">
               <button class="btn-circle" :class="{ on: allUploadsSelected }" title="全选" @click="toggleSelectAllUploads">
                 <UiIcon :name="allUploadsSelected ? 'minus' : 'check'" :size="15" />
               </button>
             </div>
             <div class="selectInfo">{{ selectedUploads.length ? `已选 ${selectedUploads.length} 项 / ` : '' }}共 {{ activeUploads.length }} 项</div>
-            <div class="toolbar-spacer"></div>
-            <div class="cell" style="width:88px">大小</div>
-            <div class="cell" style="width:212px">进度</div>
-            <div class="cell" style="width:86px">速度</div>
-            <div class="cell" style="width:80px">操作</div>
+            <div class="cell file-size">大小</div>
+            <div class="cell">进度</div>
+            <div class="cell upload-speed">速度</div>
+            <div class="cell">操作</div>
           </div>
           <div class="file-list">
             <TransferUploadRow
@@ -1854,6 +1855,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.down-content { --upload-columns: 30px 28px minmax(0, 1fr) 88px minmax(150px, 20%) 86px 100px; }
+@media (min-width: 1001px) {
+  .upload-heading { display: grid; grid-template-columns: var(--upload-columns); padding-inline: 24px; scrollbar-gutter: stable; overflow-y: auto; }
+  .upload-heading .selectInfo { grid-column: 2 / span 2; }
+  .upload-heading .file-size, .upload-heading .upload-speed { justify-content: end; padding-right: 0; }
+  .upload-heading .file-size { padding-right: 12px; }
+}
+@media (max-width: 1000px) {
+  .upload-heading .cell { display: none; }
+}
 .offline-refresh-icon { display:inline-grid; place-items:center; width:14px; height:14px; }
 .taskrow:has(.task-notice) { height: auto; min-height: 68px; padding-block: 10px; }
 .transfer-error {

@@ -70,25 +70,32 @@ function openTarget() {
         <div class="progress-total" role="progressbar" :aria-label="`${name}：${status}`" :aria-valuenow="indeterminate ? undefined : progress">
           <div class="progress-current" :class="needsReview ? 'warning' : upload.IsFailed ? 'error' : 'active'" :style="{ '--progress': progress / 100 }"></div>
         </div>
-        <p v-if="reason" class="text-error" :title="reason">{{ reason }}</p>
       </div>
     </div>
     <div class="downspeed">{{ speed }}</div>
     <div class="tactions" @click.stop>
-      <template v-if="needsReview">
-        <button class="btn sm" title="打开上传目标目录" @click="openTarget">目标目录</button>
-        <button class="btn sm" title="确认目标目录中没有此文件后重新上传" @click="emit('review', task)">重新上传</button>
-      </template>
-      <template v-else-if="inactive">
+      <template v-if="!needsReview && inactive">
         <button class="btn-circle" title="重试上传" @click="emit('resume', task)"><UiIcon name="refresh" :size="14" /></button>
       </template>
       <button v-if="localPath" class="btn-circle" title="打开所在目录" @click="emit('reveal', task)"><UiIcon name="folder" :size="14" /></button>
       <button class="btn-circle danger" :title="needsReview ? '移除任务，不再提醒核对' : '移除任务'" @click="emit('remove', task)"><UiIcon name="x-circle" :size="14" /></button>
     </div>
+    <div v-if="reason || needsReview" class="upload-feedback" @click.stop>
+      <p v-if="reason" class="text-error">{{ reason }}</p>
+      <template v-if="needsReview">
+        <button class="btn sm primary" title="打开上传目标目录" @click="openTarget">打开目标目录</button>
+        <button class="btn sm" title="确认目标目录中没有此文件后重新上传" @click="emit('review', task)">重新上传</button>
+      </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.text-error { margin: 0; font-size: 12px; color: var(--text-tertiary); line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.taskrow:has(.text-error) { height: auto; min-height: 68px; padding-block: 10px; }
+.upload-feedback { grid-column: 3 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.upload-feedback .text-error { flex: 1 1 220px; min-width: 0; margin: 0; font-size: 12px; line-height: 18px; color: var(--text-secondary); white-space: normal; overflow-wrap: anywhere; user-select: text; }
+@media (min-width: 1001px) {
+  .taskrow { display: grid; grid-template-columns: var(--upload-columns); row-gap: 8px; }
+  .taskrow .downprogress { width: auto; min-width: 0; margin-right: 12px; }
+  .taskrow .tactions { justify-content: end; }
+}
 </style>

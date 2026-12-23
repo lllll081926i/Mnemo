@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { mergeLiveTasks } from './transfer-refresh'
+import { downloadBatchTargets, mergeLiveTasks } from './transfer-refresh'
+
+it('全局暂停和恢复只向文件夹发送一次指令，保留独立任务和单独暂停的子项', () => {
+  const group = { id: 'folder', isDir: true, status: 'downloading' }
+  const child = { id: 'child', groupId: 'folder', status: 'downloading' }
+  const single = { id: 'single', status: 'queued' }
+  const tasks = [single, child, group, { id: 'done', status: 'completed' }]
+  expect(downloadBatchTargets(tasks)).toEqual([group, single])
+  child.status = 'paused'
+  expect(downloadBatchTargets(tasks, true)).toEqual([child])
+  group.status = 'paused'
+  expect(downloadBatchTargets(tasks, true)).toEqual([group])
+})
 
 describe('传输任务刷新', () => {
   it('保留请求期间收到的最新进度与阶段', () => {

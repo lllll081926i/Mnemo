@@ -112,12 +112,12 @@ const subtitle = computed(() => {
     </div>
 
     <div class="tactions dl-actions" @click.stop>
-      <button v-if="task.status !== 'completed' && !task.isDir" class="btn-circle" title="优先下载（暂停其他任务）" @click="emit('prioritize', task)"><UiIcon name="priority" :size="14" /></button>
+      <button v-if="task.status !== 'completed' && !task.isDir && !task.groupId" class="btn-circle" title="优先下载（暂停其他独立任务）" @click="emit('prioritize', task)"><UiIcon name="priority" :size="14" /></button>
       <button v-if="canPause" class="btn-circle" title="暂停" @click="emit('pause', task)"><UiIcon name="pause" :size="14" /></button>
       <button v-else-if="task.status === 'paused' || task.status === 'failed'" class="btn-circle" :title="task.status === 'failed' ? '重试' : '继续'" @click="emit('resume', task)"><UiIcon name="play" :size="14" /></button>
       <button v-if="task.status === 'completed' && task.localPath && !task.isDir" class="btn-circle" title="打开文件" @click="emit('open', task)"><UiIcon name="play" :size="14" /></button>
       <button v-if="task.localPath" class="btn-circle" title="打开所在目录" @click="emit('reveal', task)"><UiIcon name="folder" :size="14" /></button>
-      <button class="btn-circle danger" title="移除任务" @click="emit('cancel', task)"><UiIcon name="x-circle" :size="14" /></button>
+      <button v-if="!task.groupId" class="btn-circle danger" title="移除任务" @click="emit('cancel', task)"><UiIcon name="x-circle" :size="14" /></button>
     </div>
   </div>
 </template>

@@ -221,7 +221,11 @@ func (m *Manager) loadPersisted() {
 		}
 		if !t.IsDir && (t.Status == "paused" || t.Status == "failed") && t.UserID != "" {
 			resourceID := t.UserID + "\x00" + t.DriveID + "\x00" + t.FileID
-			if checkpoint, ok := dlengine.CheckpointProgress(t.LocalPath, resourceID); ok {
+			checkpoint, ok := dlengine.CheckpointProgress(downloadWorkBase(&t), resourceID)
+			if !ok {
+				checkpoint, ok = dlengine.OwnedCheckpointProgress(t.LocalPath, resourceID)
+			}
+			if ok {
 				t.Downloaded, t.Size, t.Progress = checkpoint.Downloaded, checkpoint.Total, checkpoint.Percent
 				dirty = true
 			}
@@ -538,7 +542,7 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 		m.mu.Lock()
 		delete(m.cancels, t.ID)
 		removed := m.removed[t.ID]
-		cleanup := removed || t.Status == "canceled"
+		cleanup := removed || t.Status == "canceled" || t.Status == "completed"
 		if removed {
 			delete(m.removed, t.ID)
 		}
@@ -706,7 +710,11 @@ func (m *Manager) runDownload(t *model.DownloadTask) {
 		}
 		m.update(t)
 	}
-	err := dlengine.Download(ctx, opts, url, t.LocalPath, progress)
+	opts.WorkBase = downloadWorkBase(t)
+	err := m.prepareDownloadWork(t, opts.ResourceID)
+	if err == nil {
+		err = dlengine.Download(ctx, opts, url, t.LocalPath, progress)
+	}
 	// Signed URLs from provider APIs can expire while a long download is
 	// running. Re-resolve once for account-backed tasks and reuse the .part
 	// file; direct URL tasks have no provider context and remain unchanged.
@@ -903,9 +911,20 @@ func (m *Manager) Cancel(id string) {
 	m.mu.Unlock()
 }
 
-// Remove hard-deletes a task record (from memory and the store) immediately.
-func (m *Manager) Remove(id string) {
+// Remove 保留文件夹的完整任务清单，避免恢复时重复下载已移除的文件。
+func (m *Manager) Remove(id string) error {
+	m.mu.Lock()
+	t := m.tasks[id]
+	grouped := t != nil && t.GroupID != "" && m.tasks[t.GroupID] != nil
+	m.mu.Unlock()
+	if grouped {
+		return errors.New("请移除整组文件夹下载，不能单独移除子任务")
+	}
 	m.controlFolderChildren(id, "remove")
+	return m.removeTask(id)
+}
+
+func (m *Manager) removeTask(id string) error {
 	m.persistMu.Lock()
 	m.mu.Lock()
 	m.removed[id] = true
@@ -923,26 +942,28 @@ func (m *Manager) Remove(id string) {
 		delete(m.removed, id)
 	}
 	m.mu.Unlock()
-	if err := m.store.DeleteDownloadTask(id); err != nil {
+	err := m.store.DeleteDownloadTask(id)
+	if err != nil {
 		logging.Warn("download task removal persistence failed", "task_id", id, "error", err)
 	}
 	m.persistMu.Unlock()
-	if ok && !active {
+	if ok && !active && t.Status != "completed" {
 		removeDownloadTemp(t)
 	}
 	if m.onEvent != nil {
 		m.onEvent(TaskEvent{Kind: "download", Task: model.DownloadTask{ID: id, Status: "removed"}})
 	}
+	return err
 }
 
-// Prioritize boosts one task: pause every other active (downloading/queued)
-// task and (re)start this one so it gets the full bandwidth.
-func (m *Manager) Prioritize(id string) {
-	if task, ok := m.get(id); ok && (task.IsDir || task.GroupID != "") {
-		m.Resume(id)
-		return
-	}
+// Prioritize 只调度独立任务，返回实际暂停数量。负数表示本次没有执行。
+func (m *Manager) Prioritize(id string) int {
 	m.mu.Lock()
+	t := m.tasks[id]
+	if t == nil || t.IsDir || t.GroupID != "" || t.Status == "completed" || m.ctx.Err() != nil || (m.cancels[id] != nil && t.Status != "downloading") {
+		m.mu.Unlock()
+		return -1
+	}
 	var paused []*model.DownloadTask
 	for oid, o := range m.tasks {
 		if o.IsDir || o.GroupID != "" {
@@ -956,11 +977,6 @@ func (m *Manager) Prioritize(id string) {
 			o.Updated = time.Now().Unix()
 			paused = append(paused, o)
 		}
-	}
-	t, ok := m.tasks[id]
-	if !ok {
-		m.mu.Unlock()
-		return
 	}
 	start := false
 	if _, active := m.cancels[id]; !active && (t.Status == "paused" || t.Status == "failed" || t.Status == "canceled") {
@@ -978,6 +994,7 @@ func (m *Manager) Prioritize(id string) {
 	if start {
 		m.startDownload(t)
 	}
+	return len(paused)
 }
 
 // SetDownloadBytesRecorder registers a callback invoked with incremental downloaded
@@ -1021,7 +1038,6 @@ func (m *Manager) ClearCompleted() {
 	m.mu.Lock()
 	finishedParents := make(map[string]bool)
 	var removeIDs []string
-	var tempClean []*model.DownloadTask
 	for id, task := range m.tasks {
 		if task.GroupID == "" && task.Status == "completed" {
 			finishedParents[id] = true
@@ -1042,7 +1058,6 @@ func (m *Manager) ClearCompleted() {
 		if cancel, ok := m.cancels[id]; ok {
 			cancel()
 		}
-		t := m.tasks[id]
 		_, active := m.cancels[id]
 		delete(m.tasks, id)
 		delete(m.lastPersist, id)
@@ -1050,9 +1065,6 @@ func (m *Manager) ClearCompleted() {
 			m.removed[id] = true
 		} else {
 			delete(m.removed, id)
-			if t != nil {
-				tempClean = append(tempClean, t)
-			}
 		}
 	}
 	m.mu.Unlock()
@@ -1060,9 +1072,6 @@ func (m *Manager) ClearCompleted() {
 		logging.Warn("batch download task removal persistence failed", "count", len(removeIDs), "error", err)
 	}
 	m.persistMu.Unlock()
-	for _, t := range tempClean {
-		removeDownloadTemp(t)
-	}
 	if m.onEvent != nil {
 		for _, id := range removeIDs {
 			m.onEvent(TaskEvent{Kind: "download", Task: model.DownloadTask{ID: id, Status: "removed"}})
@@ -1086,14 +1095,6 @@ func (m *Manager) Shutdown() {
 		close(m.stop)
 		m.workers.Wait()
 	})
-}
-
-func removeDownloadTemp(t *model.DownloadTask) {
-	if t == nil || t.IsDir {
-		return
-	}
-	_ = os.Remove(t.LocalPath + ".part")
-	_ = os.Remove(t.LocalPath + ".state.json")
 }
 
 func newID(prefix string) string {

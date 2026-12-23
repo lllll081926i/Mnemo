@@ -21,9 +21,7 @@ import (
 type UploadQueue struct {
 	store              *store.Store
 	mu                 sync.Mutex
-	dirMu              sync.Mutex
 	jobs               map[string]*model.UploadingUI
-	dirIDs             map[string]string
 	lastPersist        map[string]progressPersistState
 	lastProgress       map[string]time.Time
 	onEvent            OnTaskEvent
@@ -56,8 +54,6 @@ type uploadRun struct {
 
 var errUploadWorkerStopping = errors.New("上传任务仍在停止中，请稍后重试")
 
-const maxUploadDirectoryCacheEntries = 1024
-
 // NewUploadQueue creates the upload queue and restores persisted jobs.
 func NewUploadQueue(st *store.Store, onEvent OnTaskEvent) *UploadQueue {
 	maxConc := 2
@@ -73,7 +69,6 @@ func NewUploadQueue(st *store.Store, onEvent OnTaskEvent) *UploadQueue {
 	q := &UploadQueue{
 		store:              st,
 		jobs:               map[string]*model.UploadingUI{},
-		dirIDs:             map[string]string{},
 		lastPersist:        map[string]progressPersistState{},
 		lastProgress:       map[string]time.Time{},
 		onEvent:            onEvent,
@@ -569,33 +564,31 @@ func (q *UploadQueue) ensureRemoteParent(ctx context.Context, userID, driveID, b
 
 	current := baseParent
 	for _, segment := range parts[:len(parts)-1] {
-		key := strings.Join([]string{userID, driveID, baseParent, current, segment}, "\x00")
 		found, err := func() (string, error) {
 			release, err := drive.LockTarget(ctx, userID, driveID, current, segment)
 			if err != nil {
 				return "", err
 			}
 			defer release()
-			q.dirMu.Lock()
-			cached := q.dirIDs[key]
-			q.dirMu.Unlock()
-			if cached != "" {
-				if item, infoErr := drive.GetFileFreshContext(ctx, userID, driveID, cached); infoErr == nil && item != nil && item.IsDir {
-					return cached, nil
-				}
-				q.dirMu.Lock()
-				delete(q.dirIDs, key)
-				q.dirMu.Unlock()
-			}
-
+			// 目录改名或移动后 ID 可能不变。重新列出父目录也能发现同名歧义。
 			items, err := drive.ListDirAllContext(ctx, userID, driveID, current, nil)
 			if err != nil {
 				return "", fmt.Errorf("查找远端目录 %q 失败: %w", segment, err)
 			}
+			match := ""
 			for _, item := range items {
 				if item.IsDir && item.Name == segment {
-					return item.FileID, nil
+					if strings.TrimSpace(item.FileID) == "" || (item.ParentFileID != "" && item.ParentFileID != current && !drive.IsRootID(drive.ProviderOf(userID, driveID, ""), current)) {
+						return "", fmt.Errorf("目录 %q 身份或所属目录不一致，请核对目标目录", segment)
+					}
+					if match != "" && match != item.FileID {
+						return "", fmt.Errorf("存在多个同名目录 %q，请核对目标目录", segment)
+					}
+					match = item.FileID
 				}
+			}
+			if match != "" {
+				return match, nil
 			}
 			result, err := drive.MkdirContext(ctx, userID, driveID, current, segment)
 			if err != nil {
@@ -609,12 +602,6 @@ func (q *UploadQueue) ensureRemoteParent(ctx context.Context, userID, driveID, b
 		if err != nil {
 			return "", err
 		}
-		q.dirMu.Lock()
-		if len(q.dirIDs) >= maxUploadDirectoryCacheEntries {
-			q.dirIDs = map[string]string{}
-		}
-		q.dirIDs[key] = found
-		q.dirMu.Unlock()
 		current = found
 	}
 	return current, nil
@@ -749,6 +736,10 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 	worker.ConfigureUploadAttempt(func() error { return q.beginUploadAttempt(ctx, id, generation, &worker) })
 	handlerErr := handler(ctx, &worker)
 	if worker.Upload.Attempt.State == "pending" {
+		if handlerErr == nil && strings.TrimSpace(worker.Upload.FileID) == "" {
+			worker.MarkUploadSending()
+			handlerErr = errUploadReviewRequired
+		}
 		if receiptErr := q.finishUploadAttempt(id, generation, &worker, handlerErr); receiptErr != nil {
 			handlerErr = receiptErr
 		}

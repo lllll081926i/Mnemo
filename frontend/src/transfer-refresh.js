@@ -1,3 +1,11 @@
+// 批量控制优先停止或恢复文件夹调度器。单独暂停的子项仍可单独恢复。
+export function downloadBatchTargets(tasks, resume = false) {
+  const statuses = resume ? ['paused', 'failed'] : ['queued', 'downloading']
+  const eligible = tasks.filter(task => statuses.includes(task.status))
+  const folders = new Map(eligible.filter(task => task.isDir).map(task => [task.id, task]))
+  return [...folders.values(), ...eligible.filter(task => !task.isDir && !folders.has(task.groupId))]
+}
+
 function samePayload(left, right) {
   if (Object.is(left, right)) return true
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false

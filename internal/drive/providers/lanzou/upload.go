@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"mnemo-go/internal/drive"
@@ -166,6 +167,17 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		}
 		return errors.New(msg)
 	}
+	// f_id 是分享标识。只有本次响应的唯一文件记录能确认上传。
+	rows, _ := j["text"].([]any)
+	if len(rows) != 1 {
+		return errors.New("蓝奏上传回执缺少唯一文件记录，请核对目标目录")
+	}
+	row, _ := rows[0].(map[string]any)
+	id := strings.TrimSpace(strOf(row["id"]))
+	if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 {
+		return errors.New("蓝奏上传回执缺少有效文件 ID，请核对目标目录")
+	}
+	ui.Upload.FileID = id
 	ui.ReportUploadProgress(size, size)
 	ui.Upload.IsDowning = false
 	ui.Upload.IsCompleted = true
@@ -266,7 +278,9 @@ func uploadLanzouRaw(ctx context.Context, cookie, baseURL, contentType string, b
 		return nil, fmt.Errorf("上传失败 HTTP %d", res.status)
 	}
 	var j map[string]any
-	if err := json.Unmarshal([]byte(res.text), &j); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(res.text))
+	decoder.UseNumber()
+	if err := decoder.Decode(&j); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, fmt.Errorf("上传失败: %s", truncate(res.text, 120))
 	}
 	return j, nil

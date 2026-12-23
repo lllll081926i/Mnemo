@@ -293,7 +293,7 @@ func TestLanzouUploadReloginPersistsRotatedCookie(t *testing.T) {
 			if !strings.Contains(r.Header.Get("Cookie"), "ylogin=login-1") {
 				t.Errorf("retry cookie = %q", r.Header.Get("Cookie"))
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"zt": 1})
+			_, _ = w.Write([]byte(`{"zt":1,"text":[{"id":9007199254740993,"f_id":"share"}]}`))
 		case "/mlogin.php":
 			mu.Lock()
 			loginCalls++
@@ -325,7 +325,7 @@ func TestLanzouUploadReloginPersistsRotatedCookie(t *testing.T) {
 	if err := (&Driver{}).UploadOneFile(context.Background(), drive.Context{Token: tok}, ui); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
-	if ui.Upload.DownState != "completed" || ui.Upload.DownProcess != 100 {
+	if ui.Upload.DownState != "completed" || ui.Upload.DownProcess != 100 || ui.Upload.FileID != "9007199254740993" {
 		t.Fatalf("upload state = %+v", ui.Upload)
 	}
 	if ui.Info.Size != int64(len("upload-data")) {
@@ -523,6 +523,25 @@ func TestLanzouUploadPolicyUsesMembershipTierAndExtensionList(t *testing.T) {
 		}
 		if !allowed && err == nil {
 			t.Fatalf("unsupported file %q accepted", name)
+		}
+	}
+}
+
+func TestLanzouUnconfirmedUpload(t *testing.T) {
+	withNoThrottle(t)
+	source := t.TempDir() + "/example.txt"
+	if err := os.WriteFile(source, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"zt":1}`, `{"zt":2,"text":[{"f_id":"share"}]}`, `{"zt":4,"text":[{"id":0}]}`, `{"zt":1,"text":[{"id":"1"},{"id":"2"}]}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		ui := &model.UploadingUI{Info: model.UploadInfo{LocalFilePath: source, Name: "example.txt", ParentFileID: "-1"}}
+		err := (&Driver{}).UploadOneFile(t.Context(), testCtx("lanzou:test", srv.URL, "ylogin=test"), ui)
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "核对目标目录") || ui.Upload.IsCompleted || ui.Upload.FileID != "" {
+			t.Fatalf("无效回执 %s，上传状态 %+v，错误 %v", body, ui.Upload, err)
 		}
 	}
 }

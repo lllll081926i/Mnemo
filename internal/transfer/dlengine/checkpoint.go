@@ -6,6 +6,15 @@ import (
 )
 
 func CheckpointProgress(localPath, resourceID string) (Progress, bool) {
+	return checkpointProgress(localPath, resourceID, false)
+}
+
+// OwnedCheckpointProgress 仅迁移明确记录原始资源身份的旧断点。
+func OwnedCheckpointProgress(localPath, resourceID string) (Progress, bool) {
+	return checkpointProgress(localPath, resourceID, true)
+}
+
+func checkpointProgress(localPath, resourceID string, requireOwner bool) (Progress, bool) {
 	data, err := os.ReadFile(localPath + ".state.json")
 	if err != nil {
 		return Progress{}, false
@@ -14,7 +23,7 @@ func CheckpointProgress(localPath, resourceID string) (Progress, bool) {
 	if json.Unmarshal(data, &saved) != nil || !validResumeProgress(saved) {
 		return Progress{}, false
 	}
-	if saved.ResourceHash != "" && (resourceID == "" || saved.ResourceHash != urlFingerprint(resourceID)) {
+	if (requireOwner || saved.ResourceHash != "") && (resourceID == "" || saved.ResourceHash != urlFingerprint(resourceID)) {
 		return Progress{}, false
 	}
 	info, err := os.Stat(localPath + ".part")

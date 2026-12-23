@@ -57,6 +57,8 @@ const (
 
 // Options tunes the download behaviour.
 type Options struct {
+	// WorkBase 由任务管理器分配，断点与最终文件分开存放。
+	WorkBase       string
 	ExpectedHash   string
 	HashAlgorithm  string
 	OnVerification func(int64, int64)
@@ -245,11 +247,17 @@ func canRetrySingleConnection(err error) bool {
 	return status.status == http.StatusRequestTimeout || status.status == http.StatusInternalServerError || status.status == http.StatusBadGateway || status.status == http.StatusServiceUnavailable || status.status == http.StatusGatewayTimeout
 }
 
+func (o Options) workPaths(localPath string) (string, string) {
+	if o.WorkBase != "" {
+		localPath = o.WorkBase
+	}
+	return localPath + ".part", localPath + ".state.json"
+}
+
 func download(ctx context.Context, opts Options, url, localPath string, onProgress func(Progress), hc *http.Client) error {
 	autoChunk := opts.ChunkSize <= 0
 	opts.Normalize()
-	partPath := localPath + ".part"
-	statePath := localPath + ".state.json"
+	partPath, statePath := opts.workPaths(localPath)
 
 	// Resolve size + range support.
 	total, acceptRanges, validator, err := probe(ctx, hc, opts, url)
@@ -823,8 +831,7 @@ func fetchRange(ctx context.Context, hc *http.Client, opts Options, url string, 
 func singleStream(ctx context.Context, hc *http.Client, opts Options, url, localPath string, total int64, validator resourceValidator, onProgress func(Progress)) (result error) {
 	workContext, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
-	partPath := localPath + ".part"
-	statePath := localPath + ".state.json"
+	partPath, statePath := opts.workPaths(localPath)
 	resourceHash := ""
 	if opts.ResourceID != "" {
 		resourceHash = urlFingerprint(opts.ResourceID)
@@ -887,7 +894,7 @@ func singleStream(ctx context.Context, hc *http.Client, opts Options, url, local
 			return err
 		}
 		if offset == 0 && opts.AllowLastModifiedFallback && errors.Is(err, errLastModifiedChanged) && ctx.Err() == nil {
-			if removeErr := os.Remove(localPath + ".state.json"); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			if removeErr := os.Remove(statePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				return removeErr
 			}
 			if closeErr := resp.Body.Close(); closeErr != nil {
@@ -1071,7 +1078,7 @@ func singleStream(ctx context.Context, hc *http.Client, opts Options, url, local
 	if err := commitPart(partPath, localPath); err != nil {
 		return err
 	}
-	_ = os.Remove(localPath + ".state.json")
+	_ = os.Remove(statePath)
 	if onProgress != nil {
 		onProgress(Progress{Downloaded: written, Total: total, Speed: 0, Percent: percent(written, total)})
 	}

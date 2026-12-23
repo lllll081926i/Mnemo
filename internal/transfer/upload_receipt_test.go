@@ -38,6 +38,58 @@ func enqueueReceiptUpload(queue *UploadQueue, source string) string {
 	return job.UploadID
 }
 
+func TestMissingTargetIDRequiresReview(t *testing.T) {
+	queue, source, _ := newReceiptQueue(t)
+	queue.handlerResolver = func(string, string) (func(context.Context, *model.UploadingUI) error, error) {
+		return func(_ context.Context, job *model.UploadingUI) error {
+			if err := job.BeginUploadAttempt(); err != nil {
+				return err
+			}
+			job.MarkUploadSending()
+			return nil
+		}, nil
+	}
+	id := enqueueReceiptUpload(queue, source)
+	job := queue.List()[0]
+	if job.Upload.Attempt.State != "unknown" || job.Upload.IsCompleted || !errors.Is(queue.Resume(id), errUploadReviewRequired) {
+		t.Fatalf("未确认的上传不允许直接重试：%+v", job.Upload)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUploadParentFollowsNameAndRejectsAmbiguity(t *testing.T) {
+	queue, _, _ := newReceiptQueue(t)
+	const account = "webdav:folders"
+	previous := downloadTestDriver
+	t.Cleanup(func() { downloadTestDriver = previous })
+	old := model.File{FileID: "id1", ParentFileID: "top", Name: "A", IsDir: true}
+	downloadTestDriver = &blockingURLDriver{files: map[string][]model.File{"top": {old}}}
+	resolve := func() (string, error) {
+		return queue.ensureRemoteParent(t.Context(), account, account, "top", "A/file.txt")
+	}
+	if parent, err := resolve(); err != nil || parent != "id1" {
+		t.Fatalf("第一次解析 %q %v", parent, err)
+	}
+	current := model.File{FileID: "id2", ParentFileID: "top", Name: "A", IsDir: true}
+	old.Name = "B"
+	downloadTestDriver.files["top"] = []model.File{old, current}
+	if parent, err := resolve(); err != nil || parent != "id2" {
+		t.Fatalf("改名后解析 %q %v", parent, err)
+	}
+	old.Name = "A"
+	downloadTestDriver.files["top"] = []model.File{old, current}
+	if _, err := resolve(); err == nil {
+		t.Fatal("重名目录未阻止上传")
+	}
+	current.ParentFileID = "elsewhere"
+	downloadTestDriver.files["top"] = []model.File{current}
+	if _, err := resolve(); err == nil {
+		t.Fatal("父级不匹配未阻止上传")
+	}
+}
+
 func TestUploadReceiptPersistedBeforeProviderAndReconciledWithoutResubmit(testContext *testing.T) {
 	queue, source, _ := newReceiptQueue(testContext)
 	var writes atomic.Int32
@@ -165,6 +217,7 @@ func TestUnknownUploadRequiresExplicitReview(testContext *testing.T) {
 			if writes.Add(1) == 1 {
 				return io.ErrUnexpectedEOF
 			}
+			job.Upload.FileID = "confirmed-file"
 			return nil
 		}, nil
 	}
@@ -287,6 +340,7 @@ func TestResolvedUploadParentIsNotCreatedAgainOnResume(testContext *testing.T) {
 			if job.Info.ParentFileID != "resolved-folder" || job.Info.Name != "源文件.txt" {
 				testContext.Errorf("恢复后目录重复嵌套: %+v", job.Info)
 			}
+			job.Upload.FileID = "confirmed-file"
 			return job.BeginUploadAttempt()
 		}, nil
 	}

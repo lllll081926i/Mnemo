@@ -63,6 +63,14 @@ func TestUnknownStreamCommitDoesNotFallbackOrRetry(testContext *testing.T) {
 			testContext.Fatalf("重复上传或降级: %+v %+v", driver, job.Items)
 		}
 	}
+	for _, move := range []bool{false, true} {
+		job.Move = move
+		job.Items = map[string]model.MigrateItem{"file": {ID: "file"}}
+		err := engine.spoolMigrate(testContext.Context(), job, &model.File{FileID: "file", Name: "file", Size: 4}, "parent")
+		if err == nil || job.Items["file"].CommitState != "unknown" || len(job.CompletedFileIDs) > 0 || len(job.CopiedFileIDs) > 0 {
+			testContext.Fatalf("中转缺少目标 ID 仍确认成功，移动=%v，错误=%v，记录=%+v", move, err, job.Items)
+		}
+	}
 }
 
 func TestSpoolSpaceFailsBeforeDownload(testContext *testing.T) {
