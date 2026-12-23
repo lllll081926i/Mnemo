@@ -5,7 +5,21 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+
+	"mnemo-go/internal/model"
 )
+
+func TestThunderShareRejectsAmbiguousTargets(t *testing.T) {
+	for _, mapping := range []string{`{}`, `{"a":"a"}`, `{"b":"a"}`, `{"a":"new","b":"new"}`, `{"a":"changed","b":"changed"}`, `{"a":"changed"}`} {
+		items := []model.ShareImportItem{{SourceID: "a", TaskID: "job", TargetID: "new"}, {SourceID: "b", TaskID: "job"}}
+		restoreResponse{Phase: "PHASE_TYPE_COMPLETE", Trace: json.RawMessage(mapping)}.apply(items)
+		for _, item := range items {
+			if item.Status != "unknown" || item.TargetID != "" {
+				t.Fatalf("未确认的目标不应完成 %s %+v", mapping, items)
+			}
+		}
+	}
+}
 
 func TestThunderSharePreviewAndTask(t *testing.T) {
 	writes := 0

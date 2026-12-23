@@ -54,12 +54,12 @@ func TestGroupReadOnly(t *testing.T) {
 	d := &Driver{}
 	ctx := t.Context()
 	roots, _, err := d.ListPage(ctx, c, RootID, "")
-	if err != nil || len(roots) != 3 {
+	if err != nil || len(roots) != 3 || !roots[2].CopyBlocked {
 		t.Fatalf("缺少共享群入口 %v %v", roots, err)
 	}
 	root := roots[2].FileID
 	children, _, err := d.ListPage(ctx, c, root, "")
-	if err != nil || len(children) != 2 || children[1].Size != 72 || !children[0].IsDir {
+	if err != nil || len(children) != 2 || children[1].Size != 72 || !children[0].IsDir || !children[1].CopyBlocked || !children[0].CopyBlocked {
 		t.Fatalf("群列表错误 %v %v", children, err)
 	}
 	file := children[1].FileID

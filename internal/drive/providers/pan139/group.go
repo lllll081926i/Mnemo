@@ -70,7 +70,9 @@ func (g groupConfig) parse(id string) (groupRef, error) {
 }
 
 func (g groupConfig) entry(driveID string) model.File {
-	return driveutil.NewFile(driveID, g.key(g.Root, g.Root, true), RootID, "共享群 "+g.ID+"（只读）", true, 0, 0)
+	f := driveutil.NewFile(driveID, g.key(g.Root, g.Root, true), RootID, "共享群 "+g.ID+"（只读）", true, 0, 0)
+	f.CopyBlocked = true
+	return f
 }
 
 func (g groupConfig) payload(c drive.Context, values map[string]any) map[string]any {
@@ -136,6 +138,7 @@ func (d *Driver) groupPage(ctx context.Context, c drive.Context, parent, marker 
 			}
 			seen[key] = true
 			f := driveutil.NewFile(c.DriveID, key, parent, name, folder, int64(entry.ContentSize), parsePan139Time(entry.LastUpdateTime, entry.CreateTime))
+			f.CopyBlocked = true
 			f.Thumbnail = entry.ThumbnailURL
 			out = append(out, f)
 		}

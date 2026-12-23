@@ -157,26 +157,33 @@ func (r restoreResponse) apply(items []model.ShareImportItem) {
 		phase = r.Phase
 	}
 	counts := map[string]int{}
+	sources := map[string]bool{}
 	for i, item := range items {
+		sources[item.SourceID] = true
 		target := mapping[item.SourceID]
-		if target == "" && len(items) == 1 {
-			target = r.FileID
+		if len(mapping) == 0 && len(items) == 1 {
+			target = strings.TrimSpace(r.FileID)
 		}
-		if target != "" {
-			items[i].TargetID = target
+		counts[target]++
+		// 缺失的新回执不能沿用旧目标。前后映射矛盾时保留待核对状态。
+		if item.TargetID != "" && item.TargetID != target {
+			target = ""
 		}
-		counts[items[i].TargetID]++
+		items[i].TargetID = target
 	}
 	for i := range items {
 		item := &items[i]
 		item.Status = "unknown"
+		if sources[item.TargetID] || counts[item.TargetID] > 1 {
+			item.TargetID = ""
+		}
 		switch phase {
 		case "RESTORE_ERROR", "PHASE_TYPE_ERROR", "ERROR", "FAILED":
 			if len(items) == 1 {
 				item.Status = "failed"
 			}
 		case "RESTORE_COMPLETE", "PHASE_TYPE_COMPLETE", "COMPLETE":
-			if item.TargetID != "" && counts[item.TargetID] == 1 {
+			if item.TargetID != "" {
 				item.Status = "completed"
 			}
 		default:
