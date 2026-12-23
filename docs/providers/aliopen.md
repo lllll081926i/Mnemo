@@ -57,8 +57,7 @@ SetConflictPolicies(["refuse", "rename", "skip", "overwrite"])
 
 ## 4. 视频预览（aliopen.go）
 
-✅ `GetVideoPreview` 复用 `DownloadInfo` 返回的原画或 Live Photo `mov` 流，交给统一播放会话代理和网页播放器。
-> 阿里 Open 的真正转码清晰度接口 `/adrive/v1.0/openFile/getVideoPreviewPlayInfo` 仍未接入；当前产品约束是浏览器可解码容器在线播放，不支持的容器提示下载。
+云端画质受 Open 应用权限、账号权益和转码进度限制。转码接口不可用时保留原画或 Live Photo 的 MOV 流。原画不可用时可选已完成的转码。
 
 ---
 

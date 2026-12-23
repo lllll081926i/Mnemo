@@ -119,6 +119,7 @@ func init() {
 		ID:   providerID,
 		Meta: drive.GetMeta(providerID),
 		Caps: drive.NewCapabilities(providerID, map[string]bool{
+			"cloudVideoPreview":    true,
 			"favorite":             true,
 			"search":               true,
 			"createShare":          true,
@@ -1761,19 +1762,6 @@ func (d *Driver) GetDownloadURL(ctx context.Context, c drive.Context, fileID str
 		DriveID: c.DriveID, FileID: fileID, URL: url, Size: size,
 		ExpireTime: expireTime,
 		Headers:    headers, DownloadMode: "redirect",
-	}, nil
-}
-
-func (d *Driver) GetVideoPreview(ctx context.Context, c drive.Context, fileID string) (*model.VideoPreview, error) {
-	u, err := d.GetDownloadURL(ctx, c, fileID, 0)
-	if err != nil {
-		return nil, err
-	}
-	return &model.VideoPreview{
-		DriveID: c.DriveID, FileID: fileID, Size: u.Size, Headers: u.Headers,
-		Qualities: []model.VideoQuality{{
-			Quality: "origin", Label: "原画", Value: "origin", URL: u.URL, Headers: u.Headers, ForceProxy: true,
-		}},
 	}, nil
 }
 

@@ -10,7 +10,8 @@
 
 ```
 recycleBin, trashView, trashRestore, permanentDelete: true
-search, createShare, copy: false
+search: true
+createShare, copy: false
 ```
 
 ---
@@ -90,7 +91,9 @@ search, createShare, copy: false
 
 ## 8. 回收站 / 分享 / 搜索
 
-回收站支持 `/proved/record/recycle/list` 分页查看和 `/proved/file/resume` 按文件／文件夹 ID 还原，列表采用 `file:`／`folder:` 前缀避免同号冲突；实现见 `trash.go`。路径与参数来自官网当前网页脚本 `chunk.RecycleBin.1787036885556.a58765f0.js`，本地模拟测试已覆盖大整数 ID、分页、分类还原及失败响应，真实账号尚未验证。分享与搜索仍不支持（`createShare:false`）。
+回收站支持 `/proved/record/recycle/list` 分页查看和 `/proved/file/resume` 按文件／文件夹 ID 还原，列表采用 `file:`／`folder:` 前缀避免同号冲突；实现见 `trash.go`。路径与参数来自官网当前网页脚本 `chunk.RecycleBin.1787036885556.a58765f0.js`，本地模拟测试已覆盖大整数 ID、分页、分类还原及失败响应，真实账号尚未验证。
+
+在线搜索使用全盘文件名查询。响应中的文件与文件夹使用不同的父目录字段。遇到同号冲突时停止查询，避免把错误的对象交给后续操作。
 
 ---
 
