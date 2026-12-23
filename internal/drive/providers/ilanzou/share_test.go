@@ -28,6 +28,10 @@ func TestShareChecksRemoteIdentity(t *testing.T) {
 				fmt.Fprint(w, `{"code":200,"list":[]}`)
 				return
 			}
+			if state == "missing" {
+				fmt.Fprintf(w, `{"code":200,"list":[{"shareId":"555","shareUrl":%q,"fileIds":"7","folderIds":"8","code":"aB12","term":7}]}`, link)
+				return
+			}
 			ids := "7"
 			if state == "wrong" {
 				ids = "6"
@@ -58,13 +62,17 @@ func TestShareChecksRemoteIdentity(t *testing.T) {
 	if _, err := d.CreateShare(t.Context(), c, p); err == nil {
 		t.Fatal("分享对象错误仍确认")
 	}
+	state = "missing"
+	if _, err := d.CreateShare(t.Context(), c, p); err == nil {
+		t.Fatal("缺少分享状态仍确认")
+	}
 	state = "active"
 	share, err := d.CreateShare(t.Context(), c, p)
 	if err != nil || share.ShareID != "555" || share.ShareURL != link {
 		t.Fatalf("创建分享 %v %v", share, err)
 	}
 	entry := model.ShareHistoryEntry{AccountID: c.UserID, DriveID: c.DriveID, ShareURL: link, ShareID: "77"}
-	if err := d.CancelShare(t.Context(), c, entry); err == nil || posts != 2 {
+	if err := d.CancelShare(t.Context(), c, entry); err == nil || posts != 3 {
 		t.Fatal("分享 ID 不符仍取消")
 	}
 	entry.ShareID = "555"

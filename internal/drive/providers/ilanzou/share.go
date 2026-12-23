@@ -122,7 +122,7 @@ func (d *Driver) CreateShare(ctx context.Context, c drive.Context, p drive.Share
 	if err != nil {
 		return nil, fmt.Errorf("蓝奏优享分享已提交，无法核对分享记录：%w", err)
 	}
-	if record == nil || numOf(record["status"]) != 0 || (data["shareId"] != nil && strOf(record["shareId"]) != strOf(data["shareId"])) ||
+	if record == nil || strOf(record["status"]) != "0" || (data["shareId"] != nil && strOf(record["shareId"]) != strOf(data["shareId"])) ||
 		strOf(record["code"]) != p.Password || strOf(record["term"]) != strconv.Itoa(term) ||
 		strOf(record["fileIds"]) != files || strOf(record["folderIds"]) != folders {
 		return nil, errors.New("无法核实蓝奏优享分享对象、期限或提取码，请先在官网核对，避免重复创建")
