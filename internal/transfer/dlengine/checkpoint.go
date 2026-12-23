@@ -15,6 +15,10 @@ func OwnedCheckpointProgress(localPath, resourceID string) (Progress, bool) {
 }
 
 func checkpointProgress(localPath, resourceID string, requireOwner bool) (Progress, bool) {
+	info, err := os.Lstat(localPath + ".state.json")
+	if err != nil || !info.Mode().IsRegular() {
+		return Progress{}, false
+	}
 	data, err := os.ReadFile(localPath + ".state.json")
 	if err != nil {
 		return Progress{}, false
@@ -26,7 +30,7 @@ func checkpointProgress(localPath, resourceID string, requireOwner bool) (Progre
 	if (requireOwner || saved.ResourceHash != "") && (resourceID == "" || saved.ResourceHash != urlFingerprint(resourceID)) {
 		return Progress{}, false
 	}
-	info, err := os.Stat(localPath + ".part")
+	info, err = os.Lstat(localPath + ".part")
 	if err != nil || !info.Mode().IsRegular() {
 		return Progress{}, false
 	}

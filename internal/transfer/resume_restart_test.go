@@ -11,6 +11,7 @@ import (
 
 	"mnemo-go/internal/model"
 	"mnemo-go/internal/store"
+	"mnemo-go/internal/transfer/dlengine"
 )
 
 func TestAllProviderTasksRestoreCheckpointProgress(t *testing.T) {
@@ -58,6 +59,12 @@ func TestAllProviderTasksRestoreCheckpointProgress(t *testing.T) {
 				persisted, err := storage.ListDownloadTasks()
 				if err != nil || len(persisted) != 1 || persisted[0].Downloaded != 6000 || persisted[0].Progress != 60 {
 					t.Fatalf("恢复后的进度没有落盘：%v, %+v", err, persisted)
+				}
+				if err := manager.prepareDownloadWork(task, resourceID); err != nil {
+					t.Fatal(err)
+				}
+				if p, ok := dlengine.OwnedCheckpointProgress(downloadWorkBase(task), resourceID); !ok || p.Downloaded != 6000 {
+					t.Fatalf("旧断点迁移失败：%+v", p)
 				}
 			})
 		}

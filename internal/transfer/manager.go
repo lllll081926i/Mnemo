@@ -221,7 +221,11 @@ func (m *Manager) loadPersisted() {
 		}
 		if !t.IsDir && (t.Status == "paused" || t.Status == "failed") && t.UserID != "" {
 			resourceID := t.UserID + "\x00" + t.DriveID + "\x00" + t.FileID
-			checkpoint, ok := dlengine.CheckpointProgress(downloadWorkBase(&t), resourceID)
+			var checkpoint dlengine.Progress
+			ok := false
+			if base := downloadWorkBase(&t); ownsDownloadWork(filepath.Dir(base), t.ID) {
+				checkpoint, ok = dlengine.OwnedCheckpointProgress(base, resourceID)
+			}
 			if !ok {
 				checkpoint, ok = dlengine.OwnedCheckpointProgress(t.LocalPath, resourceID)
 			}

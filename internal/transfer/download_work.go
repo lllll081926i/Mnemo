@@ -22,7 +22,12 @@ func ownsDownloadWork(dir, id string) bool {
 	if err != nil || !info.IsDir() || id == "" {
 		return false
 	}
-	owner, err := os.ReadFile(filepath.Join(dir, "owner"))
+	path := filepath.Join(dir, "owner")
+	info, err = os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(id)) {
+		return false
+	}
+	owner, err := os.ReadFile(path)
 	return err == nil && string(owner) == id
 }
 
@@ -34,6 +39,12 @@ func (m *Manager) prepareDownloadWork(t *model.DownloadTask, resource string) er
 		if !ownsDownloadWork(dir, t.ID) {
 			return errors.New("下载临时目录已被占用，请核对下载位置")
 		}
+		for _, suffix := range []string{".part", ".state.json"} {
+			info, err := os.Lstat(base + suffix)
+			if !errors.Is(err, os.ErrNotExist) && (err != nil || !info.Mode().IsRegular()) {
+				return errors.New("下载断点路径已被占用，请核对下载位置")
+			}
+		}
 		return nil
 	}
 	if err != nil {
@@ -44,9 +55,6 @@ func (m *Manager) prepareDownloadWork(t *model.DownloadTask, resource string) er
 	}
 	// 旧版断点只在资源身份、大小和任务归属均明确时迁移。绝不清理相邻同名文件。
 	if resource == "" {
-		return nil
-	}
-	if _, ok := dlengine.OwnedCheckpointProgress(t.LocalPath, resource); !ok {
 		return nil
 	}
 	m.targetMu.Lock()
@@ -69,10 +77,20 @@ func (m *Manager) prepareDownloadWork(t *model.DownloadTask, resource string) er
 			return nil
 		}
 	}
-	if err := os.Rename(t.LocalPath+".part", base+".part"); err != nil {
+	if _, ok := dlengine.OwnedCheckpointProgress(t.LocalPath, resource); !ok {
+		return nil
+	}
+	if err := dlengine.MoveDownloadFile(t.LocalPath+".part", base+".part"); err != nil {
+		_ = os.Remove(filepath.Join(dir, "owner"))
+		_ = os.Remove(dir)
 		return fmt.Errorf("迁移旧下载断点失败：%w", err)
 	}
-	if err := os.Rename(t.LocalPath+".state.json", base+".state.json"); err != nil {
+	if err := dlengine.MoveDownloadFile(t.LocalPath+".state.json", base+".state.json"); err != nil {
+		if restoreErr := dlengine.MoveDownloadFile(base+".part", t.LocalPath+".part"); restoreErr != nil {
+			return fmt.Errorf("未能还原旧下载断点：%w", errors.Join(err, restoreErr))
+		}
+		_ = os.Remove(filepath.Join(dir, "owner"))
+		_ = os.Remove(dir)
 		return fmt.Errorf("迁移旧下载记录失败：%w", err)
 	}
 	return nil
@@ -88,8 +106,11 @@ func removeDownloadTemp(t *model.DownloadTask) {
 		return
 	}
 	// 仅清理本任务创建的固定文件，保留目录内的其他文件。
-	_ = os.Remove(base + ".part")
-	_ = os.Remove(base + ".state.json")
+	for _, path := range []string{base + ".part", base + ".state.json"} {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			_ = os.Remove(path)
+		}
+	}
 	_ = os.Remove(filepath.Join(dir, "owner"))
 	_ = os.Remove(dir)
 }

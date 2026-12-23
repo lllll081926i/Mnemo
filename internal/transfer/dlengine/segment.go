@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,7 +56,7 @@ const (
 
 // Options tunes the download behaviour.
 type Options struct {
-	// WorkBase 由任务管理器分配，断点与最终文件分开存放。
+	// WorkBase 由任务管理器分配，断点独立存放，成品提交时禁止覆盖占位后出现的文件。
 	WorkBase       string
 	ExpectedHash   string
 	HashAlgorithm  string
@@ -549,7 +548,7 @@ func download(ctx context.Context, opts Options, url, localPath string, onProgre
 	if err := verifyBeforeCommit(ctx, opts, partPath, statePath); err != nil {
 		return err
 	}
-	if err := commitPart(partPath, localPath); err != nil {
+	if err := opts.commitDownload(partPath, localPath); err != nil {
 		return err
 	}
 	_ = os.Remove(statePath)
@@ -1075,7 +1074,7 @@ func singleStream(ctx context.Context, hc *http.Client, opts Options, url, local
 	if err := verifyBeforeCommit(ctx, opts, partPath, statePath); err != nil {
 		return err
 	}
-	if err := commitPart(partPath, localPath); err != nil {
+	if err := opts.commitDownload(partPath, localPath); err != nil {
 		return err
 	}
 	_ = os.Remove(statePath)
@@ -1085,45 +1084,32 @@ func singleStream(ctx context.Context, hc *http.Client, opts Options, url, local
 	return nil
 }
 
-// commitPart replaces the destination on every platform. Windows refuses to
-// rename over an existing file, so move the old destination aside first and
-// restore it if the commit fails.
+func (o Options) commitDownload(partPath, localPath string) error {
+	if o.WorkBase == "" {
+		return commitPart(partPath, localPath)
+	}
+	return MoveDownloadFile(partPath, localPath)
+}
+
+// MoveDownloadFile 以独占方式迁移断点或提交成品，保留并发创建的同名目标。
+func MoveDownloadFile(source, target string) error {
+	if err := renameExclusive(source, target); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("下载目标已被占用，请移走同名文件后重试：%w", err)
+		}
+		return fmt.Errorf("无法保存下载文件：%w", err)
+	}
+	return nil
+}
+
+// 替换断点记录时保留旧文件，直到系统完成切换。
 func commitPart(partPath, localPath string) error {
 	if info, err := os.Lstat(localPath); err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("dlengine: 目标不是普通文件: %s", localPath)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(partPath, localPath); err == nil {
-		return nil
-	} else if runtime.GOOS != "windows" {
-		return err
-	}
-
-	if _, err := os.Stat(localPath); err != nil {
-		return err
-	}
-	backup, err := os.CreateTemp(filepath.Dir(localPath), ".mnemo-replace-*")
-	if err != nil {
-		return err
-	}
-	backupPath := backup.Name()
-	if err := backup.Close(); err != nil {
-		_ = os.Remove(backupPath)
-		return err
-	}
-	if err := os.Remove(backupPath); err != nil {
-		return err
-	}
-	if err := os.Rename(localPath, backupPath); err != nil {
-		return err
-	}
-	if err := os.Rename(partPath, localPath); err != nil {
-		_ = os.Rename(backupPath, localPath)
-		return err
-	}
-	_ = os.Remove(backupPath)
-	return nil
+	return replaceDownloadFile(partPath, localPath)
 }
 
 func setHeaders(req *http.Request, headers map[string]string, ua string) {
