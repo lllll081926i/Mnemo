@@ -218,7 +218,9 @@ func douploadRaw(ctx context.Context, cookie, uid, vei, baseURL string, form url
 		return nil, err
 	}
 	var j map[string]any
-	if err := json.Unmarshal([]byte(res.text), &j); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(res.text))
+	decoder.UseNumber()
+	if err := decoder.Decode(&j); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, fmt.Errorf("蓝奏接口异常: %s", truncate(res.text, 120))
 	}
 	return j, nil

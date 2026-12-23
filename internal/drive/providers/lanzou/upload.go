@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -167,7 +168,7 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 		}
 		return errors.New(msg)
 	}
-	// f_id 是分享标识。只有本次响应的唯一文件记录能确认上传。
+	// f_id 是分享标识。使用本次上传响应的文件 ID 查验目标目录。
 	rows, _ := j["text"].([]any)
 	if len(rows) != 1 {
 		return errors.New("蓝奏上传回执缺少唯一文件记录，请核对目标目录")
@@ -177,12 +178,47 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 	if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 {
 		return errors.New("蓝奏上传回执缺少有效文件 ID，请核对目标目录")
 	}
+	if parent := strOf(row["folder_id"]); parent != "" && ToLanzouFolderId(parent) != folderID {
+		return errors.New("蓝奏上传回执目录不一致，请核对目标目录")
+	}
+	if err := d.verifyUpload(ctx, c, folderID, id, ui.Info.Name); err != nil {
+		return fmt.Errorf("蓝奏未确认新文件，请核对目标目录：%w", err)
+	}
 	ui.Upload.FileID = id
 	ui.ReportUploadProgress(size, size)
 	ui.Upload.IsDowning = false
 	ui.Upload.IsCompleted = true
 	ui.Upload.DownState = "completed"
 	return nil
+}
+
+func (d *Driver) verifyUpload(ctx context.Context, c drive.Context, folderID, id, name string) error {
+	for pg := 1; pg < 100; pg++ {
+		page, err := d.doupload(ctx, c, url.Values{"task": {"5"}, "folder_id": {folderID}, "pg": {strconv.Itoa(pg)}})
+		if err != nil {
+			return err
+		}
+		items, _ := page["text"].([]any)
+		if len(items) == 0 {
+			break
+		}
+		for _, item := range items {
+			row, _ := item.(map[string]any)
+			if strOf(row["id"]) != id {
+				continue
+			}
+			filename := strOf(row["name_all"])
+			if filename == "" {
+				filename = strOf(row["name"])
+			}
+			parent := strOf(row["folder_id"])
+			if filename != name || strOf(row["fol_id"]) != "" || (parent != "" && ToLanzouFolderId(parent) != folderID) {
+				return errors.New("文件名或所属目录不一致")
+			}
+			return nil
+		}
+	}
+	return errors.New("未找到回执中的文件 ID")
 }
 
 func buildLanzouUploadBody(ctx context.Context, source *os.File, name, folderID string) (*os.File, string, int64, error) {

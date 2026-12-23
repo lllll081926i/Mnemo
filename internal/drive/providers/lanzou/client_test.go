@@ -294,6 +294,15 @@ func TestLanzouUploadReloginPersistsRotatedCookie(t *testing.T) {
 				t.Errorf("retry cookie = %q", r.Header.Get("Cookie"))
 			}
 			_, _ = w.Write([]byte(`{"zt":1,"text":[{"id":9007199254740993,"f_id":"share"}]}`))
+		case "/doupload.php":
+			if r.FormValue("task") != "5" || r.FormValue("folder_id") != "-1" {
+				t.Errorf("读取上传目录的参数错误：%v", r.Form)
+			}
+			if r.FormValue("pg") == "1" {
+				_, _ = w.Write([]byte(`{"zt":1,"text":[{"id":"8","name_all":"upload.txt"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"zt":1,"text":[{"id":9007199254740993,"name_all":"upload.txt"}]}`))
 		case "/mlogin.php":
 			mu.Lock()
 			loginCalls++
@@ -542,6 +551,37 @@ func TestLanzouUnconfirmedUpload(t *testing.T) {
 		srv.Close()
 		if err == nil || !strings.Contains(err.Error(), "核对目标目录") || ui.Upload.IsCompleted || ui.Upload.FileID != "" {
 			t.Fatalf("无效回执 %s，上传状态 %+v，错误 %v", body, ui.Upload, err)
+		}
+	}
+}
+
+func TestLanzouUploadMustMatchDestination(t *testing.T) {
+	withNoThrottle(t)
+	source := t.TempDir() + "/example.txt"
+	if err := os.WriteFile(source, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, response := range []string{
+		`{"zt":1,"text":[{"id":"2","name_all":"example.txt"}]}`,
+		`{"zt":1,"text":[{"id":"1","name_all":"wrong.txt"}]}`,
+		`{"zt":1,"text":[{"id":"1","folder_id":"8","name_all":"example.txt"}]}`,
+		`{"zt":0,"inf":"读取失败"}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/html5up.php":
+				_, _ = w.Write([]byte(`{"zt":1,"text":[{"id":"1"}]}`))
+			case r.FormValue("pg") == "1":
+				_, _ = w.Write([]byte(response))
+			default:
+				_, _ = w.Write([]byte(`{"zt":1,"text":[]}`))
+			}
+		}))
+		ui := &model.UploadingUI{Info: model.UploadInfo{LocalFilePath: source, Name: "example.txt", ParentFileID: "7"}}
+		err := (&Driver{}).UploadOneFile(t.Context(), testCtx("lanzou:test", srv.URL, "ylogin=test"), ui)
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "核对目标目录") || ui.Upload.IsCompleted || ui.Upload.FileID != "" {
+			t.Fatalf("目标记录 %s，上传状态 %+v，错误 %v", response, ui.Upload, err)
 		}
 	}
 }
