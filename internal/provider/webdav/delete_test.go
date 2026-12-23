@@ -72,3 +72,32 @@ func TestDeleteCollectionDoesNotFallBackToDeletingChildren(t *testing.T) {
 		})
 	}
 }
+
+func TestJianguoyunFolderPermissionMessages(t *testing.T) {
+	client, err := New(&model.ConnConfig{Endpoint: "https://dav.jianguoyun.com/dav/"}, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+		want   string
+	}{
+		{"/同步/", 403, "坚果云拒绝删除顶层同步文件夹"},
+		{"/同步/子目录/", 403, "服务器拒绝删除整个文件夹"},
+		{"/同步/", 423, "DELETE 423"},
+	} {
+		calls := 0
+		client.HTTP.Transport = testUploadTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if req.Method != "DELETE" || req.URL.Path != "/dav"+tc.path || calls > 1 {
+				t.Fatalf("意外请求 %s %s", req.Method, req.URL.Path)
+			}
+			return &http.Response{StatusCode: tc.status, Header: make(http.Header), Request: req, Body: http.NoBody}, nil
+		})
+		err := client.Delete(t.Context(), tc.path)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || calls != 1 {
+			t.Fatalf("目录 %s 提示错误 %v", tc.path, err)
+		}
+	}
+}
