@@ -26,6 +26,10 @@ func cloneAccount(a *model.Account) *model.Account {
 		return nil
 	}
 	cp := *a
+	if a.Usage != nil {
+		usage := *a.Usage
+		cp.Usage = &usage
+	}
 	if a.Token != nil {
 		tok := *a.Token
 		if a.Token.Conn != nil {
@@ -176,12 +180,17 @@ func (s *Store) ListAccounts() ([]*model.Account, error) {
 
 // GetAccount returns one account by user id.
 func (s *Store) GetAccount(userID string) (*model.Account, error) {
-	list, err := s.ListAccounts()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list, err := s.readAccountsUnlocked()
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range list {
 		if a.UserID == userID {
+			if a.Token != nil {
+				a.Token.LoginGeneration = s.loginGenerations[userID]
+			}
 			return a, nil
 		}
 	}
@@ -213,7 +222,43 @@ func (s *Store) SaveAccount(account *model.Account) error {
 		}
 		list = append(list, account)
 	}
-	return s.writeAccountsUnlocked(list)
+	if err := s.writeAccountsUnlocked(list); err != nil {
+		return err
+	}
+	s.advanceLogin(account.UserID)
+	return nil
+}
+
+func (s *Store) advanceLogin(id string) {
+	if s.loginGenerations == nil {
+		s.loginGenerations = map[string]uint64{}
+	}
+	s.loginGenerations[id]++
+}
+
+// UpdateAccountSession 在同一把锁内核对登录代次并只更新当前账号的指定字段。
+func (s *Store) UpdateAccountSession(userID string, generation uint64, update func(*model.Account)) (*model.Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loginGenerations[userID] != generation {
+		return nil, errInvalid("账号已经重新登录，请重试")
+	}
+	list, err := s.readAccountsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range list {
+		if a.UserID != userID || a.Token == nil {
+			continue
+		}
+		a.Token.LoginGeneration = generation
+		update(a)
+		if err := s.writeAccountsUnlocked(list); err != nil {
+			return nil, err
+		}
+		return a, nil
+	}
+	return nil, os.ErrNotExist
 }
 
 // DeleteAccount removes an account by user id.
@@ -252,6 +297,7 @@ func (s *Store) ReauthorizeAccount(userID, driveID string, token *model.TokenInf
 		if err := s.writeAccountsUnlocked(list); err != nil {
 			return nil, err
 		}
+		s.advanceLogin(userID)
 		return account, nil
 	}
 	return nil, os.ErrNotExist

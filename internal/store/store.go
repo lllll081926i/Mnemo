@@ -22,18 +22,19 @@ import (
 // Most files live in dir; accountsDir overrides the location of
 // accounts.json only (login credentials persist across installs).
 type Store struct {
-	dir            string
-	accountsDir    string
-	mu             sync.Mutex
-	directoryIndex []cachedIndexEntry
-	accountsCache  []*model.Account
-	accountsCached bool
-	accountsMod    time.Time
-	accountsSize   int64
-	settingsCache  Settings
-	settingsCached bool
-	settingsMod    time.Time
-	settingsSize   int64
+	loginGenerations map[string]uint64
+	dir              string
+	accountsDir      string
+	mu               sync.Mutex
+	directoryIndex   []cachedIndexEntry
+	accountsCache    []*model.Account
+	accountsCached   bool
+	accountsMod      time.Time
+	accountsSize     int64
+	settingsCache    Settings
+	settingsCached   bool
+	settingsMod      time.Time
+	settingsSize     int64
 }
 
 type cachedIndexEntry struct {

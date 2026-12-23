@@ -29,11 +29,12 @@ const (
 // credentials are persisted verbatim. Extra unknown fields are preserved in
 // Raw so refresh flows always round-trip the original payload.
 type TokenInfo struct {
-	TokenFrom    string `json:"tokenfrom"`
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
+	LoginGeneration uint64 `json:"-"`
+	TokenFrom       string `json:"tokenfrom"`
+	AccessToken     string `json:"access_token"`
+	RefreshToken    string `json:"refresh_token"`
+	TokenType       string `json:"token_type"`
+	ExpiresIn       int64  `json:"expires_in"`
 
 	// Open API (alist-style) segment.
 	OpenAPITokenType    string `json:"open_api_token_type"`

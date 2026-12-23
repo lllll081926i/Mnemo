@@ -97,7 +97,11 @@ func persistToken(c Context) error {
 	if c.TokenSnapshot != nil && reflect.DeepEqual(c.TokenSnapshot, c.Token) {
 		return nil
 	}
-	return tokenUpdater(c.UserID, c.DriveID, CloneToken(c.Token))
+	next := CloneToken(c.Token)
+	if c.TokenSnapshot != nil {
+		next.LoginGeneration = c.TokenSnapshot.LoginGeneration
+	}
+	return tokenUpdater(c.UserID, c.DriveID, next)
 }
 
 // ReloadToken replaces a provider operation's token contents with the newest
@@ -131,6 +135,9 @@ func tokenReplacedInStore(c Context) bool {
 	latest, err := tokenResolver(c.UserID, c.DriveID)
 	if err != nil || latest == nil {
 		return false
+	}
+	if latest.LoginGeneration != c.TokenSnapshot.LoginGeneration {
+		return true
 	}
 	if latest.AccessToken != "" && latest.AccessToken != c.TokenSnapshot.AccessToken {
 		return true
