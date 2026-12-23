@@ -50,7 +50,11 @@ func (d *Driver) ValidateConnection(ctx context.Context, conn *model.ConnConfig)
 	if err != nil {
 		return err
 	}
-	return client.CheckCollection(ctx)
+	if err := client.CheckCollection(ctx); err != nil {
+		return err
+	}
+	client.ProbeNextcloud(ctx, conn)
+	return nil
 }
 
 func connAllowsPrivateNetwork(c drive.Context) bool {
@@ -75,6 +79,7 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 		}
 		return token, err
 	}
+	client.ProbeNextcloud(ctx, token.Conn)
 	used, total, err := client.Quota(ctx, "/")
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "webdav:") && strings.Contains(err.Error(), " 401") {
@@ -254,7 +259,15 @@ func (d *Driver) Rename(ctx context.Context, c drive.Context, fileID, name strin
 }
 
 func (d *Driver) Trash(ctx context.Context, c drive.Context, fileIDs []string) ([]string, error) {
-	// WebDAV has no recycle bin; permanent delete directly.
+	if c.Token != nil && c.Token.Conn != nil && c.Token.Conn.DAVTrash {
+		client, err := clientOf(c)
+		if err != nil {
+			return nil, err
+		}
+		if err := client.CheckNextcloudTrash(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return d.Delete(ctx, c, idsToRefs(fileIDs))
 }
 
@@ -276,7 +289,31 @@ func (d *Driver) Delete(ctx context.Context, c drive.Context, refs []drive.FileR
 }
 
 func (d *Driver) Restore(ctx context.Context, c drive.Context, fileIDs []string) ([]string, error) {
-	return nil, drive.NotSupported("restore")
+	client, err := clientOf(c)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Token.Conn.DAVTrash {
+		return nil, drive.NotSupported("restore")
+	}
+	if err = client.CheckNextcloudTrash(ctx); err != nil {
+		return nil, err
+	}
+	var restored []string
+	var failed []error
+	for _, id := range fileIDs {
+		entry, ok := strings.CutPrefix(id, "trash:")
+		if !ok || validateName(entry) != nil {
+			failed = append(failed, errors.New("Nextcloud 回收站条目标识无效"))
+			continue
+		}
+		if err := client.RestoreNextcloud(ctx, entry); err != nil {
+			failed = append(failed, fmt.Errorf("恢复 %s 失败：%w", entry, err))
+			continue
+		}
+		restored = append(restored, id)
+	}
+	return restored, errors.Join(failed...)
 }
 
 func (d *Driver) Move(ctx context.Context, c drive.Context, refs []drive.FileRef, toParentID, _ string) ([]string, error) {

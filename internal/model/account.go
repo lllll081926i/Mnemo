@@ -114,6 +114,10 @@ type ConnConfig struct {
 	// WebDAV/S3 endpoints on a LAN. It does not disable proxy SSRF checks or
 	// allow redirects to arbitrary private hosts.
 	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
+	// 以下仅记录挂载校验时读到的可选服务，不作为远端写入授权。
+	DAVSearch      bool `json:"davSearch,omitempty"`
+	DAVTrash       bool `json:"davTrash,omitempty"`
+	DAVPublicShare bool `json:"davPublicShare,omitempty"`
 }
 
 // Account is the persisted session record. UserID is the primary key and is

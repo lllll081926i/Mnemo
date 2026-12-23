@@ -18,7 +18,7 @@ UploadMode: direct
 
 ## 1. 连接配置（webdav.go / account.go）
 
-新增连接仅执行 `PROPFIND Depth:0`，只请求 `resourcetype` 验证挂载目录；不扫描子目录、不查容量、不试写。总校验时间限制为 60 秒（包含认证协商），与日常请求超时一致。网络客户端优先使用应用显式代理，否则复用 Windows 手动系统代理适配；PAC/WPAD 不在该适配范围。
+普通挂载仅用 `PROPFIND Depth:0` 验证根目录。Nextcloud 用户文件根还会进行只读服务检查。连接校验均不试写。总校验时间限制为 60 秒（包含认证协商），与日常请求超时一致。网络客户端优先使用应用显式代理，否则复用 Windows 手动系统代理适配；PAC/WPAD 不在该适配范围。
 
 | 子功能 | 状态 | Go 证据 | 差距 |
 |--------|:----:|---------|------|
@@ -62,13 +62,15 @@ UploadMode: direct
 | Rename | ✅ | `webdav.go:123-133` Stat + client.Move | 无 |
 | Move | ✅ | `webdav.go` 遍历 client.Move | 自身/子目录目标在请求前拒绝 |
 | Copy | ✅ | `webdav.go` 遍历 client.Copy | 自身/子目录目标在请求前拒绝 |
-| Delete | ✅ | 直接 Delete（永久） | 无 |
+| Delete | ✅ | 普通挂载直接提交 DELETE | 能否恢复取决于服务器保留策略 |
 
 ---
 
 ## 6. 回收站 / 分享 / 搜索
 
-❌ 均无（设计）。永久删除。
+通用 WebDAV 没有统一的回收站和分享协议。对 Nextcloud，请挂载实例提供的完整用户文件根。只挂载子目录时，账号级的回收站和公开链接可能触及挂载范围之外的文件，因此保留通用 WebDAV 行为。
+
+首次连接、重新连接和刷新账号时，应用逐项核对 [文件名搜索](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/search.html)、[回收站](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/trashbin.html) 和 [OCS 公开分享](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/OCS/ocs-share-api.html) 的可用性。探测失败不影响基础挂载。恢复或创建公开链接前，应用重新检查相应服务。公开链接仅授予读取权限，有效期按实例日期处理。实例管理员仍可限制单个目录的权限。
 
 ---
 
