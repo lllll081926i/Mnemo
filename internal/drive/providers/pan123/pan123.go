@@ -356,10 +356,11 @@ func storedPan123Credentials(tok *model.TokenInfo) (username, password string, o
 		return "", "", false
 	}
 	username = strings.TrimSpace(cred.Username)
-	if username == "" || cred.Password == "" {
+	password = drive.ReloginPassword(providerID, tok, username, cred.Password)
+	if password == "" {
 		return "", "", false
 	}
-	return username, cred.Password, true
+	return username, password, true
 }
 
 // ---- login (legacy auth.ts: username+password, no RSA/captcha in web API) ----

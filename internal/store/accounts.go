@@ -90,7 +90,10 @@ func (s *Store) readAccountsUnlocked() ([]*model.Account, error) {
 	var list []*model.Account
 	plain, derr := vault.Decrypt(string(b), vaultDir)
 	if derr == nil {
-		if err := json.Unmarshal(plain, &list); err != nil {
+		defer clear(plain)
+		var err error
+		list, err = decodeAccounts(plain)
+		if err != nil {
 			return nil, err
 		}
 		compacted := compactAccounts(list)
@@ -136,7 +139,19 @@ func (s *Store) writeAccounts(list []*model.Account) error {
 }
 
 func (s *Store) writeAccountsUnlocked(list []*model.Account) error {
-	b, err := json.MarshalIndent(list, "", "  ")
+	list = cloneAccounts(list)
+	entries := make([]*storedAccount, 0, len(list))
+	for _, account := range list {
+		if account == nil {
+			continue
+		}
+		if account.LoginBox != "" {
+			removeSessionPassword(account.Token)
+		}
+		entries = append(entries, &storedAccount{Account: account, LoginBox: account.LoginBox})
+	}
+	b, err := json.MarshalIndent(entries, "", "  ")
+	defer clear(b)
 	if err != nil {
 		return err
 	}
@@ -151,6 +166,11 @@ func (s *Store) writeAccountsUnlocked(list []*model.Account) error {
 	if err := durableWrite(s.path(accountsFile), []byte(enc)); err != nil {
 		s.accountsCached = false
 		return err
+	}
+	saved, err := os.ReadFile(s.path(accountsFile))
+	if err != nil || string(saved) != enc {
+		s.accountsCached = false
+		return errInvalid("保存账号后核对失败，请检查本机账号目录")
 	}
 	if info, err := os.Stat(s.path(accountsFile)); err == nil {
 		s.accountsCache = cloneAccounts(compactAccounts(list))
@@ -199,6 +219,15 @@ func (s *Store) GetAccount(userID string) (*model.Account, error) {
 
 // SaveAccount upserts an account.
 func (s *Store) SaveAccount(account *model.Account) error {
+	return s.saveAccount(account, false, false)
+}
+
+// SaveLogin 在同一次写入中保留显示设置，避免非密码登录恢复刚刚忘记的密码。
+func (s *Store) SaveLogin(account *model.Account, keepPassword bool) error {
+	return s.saveAccount(account, true, keepPassword)
+}
+
+func (s *Store) saveAccount(account *model.Account, login, keepPassword bool) error {
 	if account == nil || account.UserID == "" {
 		return errInvalid("account user_id is empty")
 	}
@@ -211,6 +240,12 @@ func (s *Store) SaveAccount(account *model.Account) error {
 	replaced := false
 	for i, a := range list {
 		if a.UserID == account.UserID {
+			if login {
+				account.Order, account.CustomName, account.CustomIcon = a.Order, a.CustomName, a.CustomIcon
+				if keepPassword && account.DriveID == a.DriveID && account.Provider() == a.Provider() {
+					account.LoginBox = a.LoginBox
+				}
+			}
 			list[i] = account
 			replaced = true
 			break
@@ -279,6 +314,10 @@ func (s *Store) DeleteAccount(userID string) error {
 }
 
 func (s *Store) ReauthorizeAccount(userID, driveID string, token *model.TokenInfo) (*model.Account, error) {
+	return s.ReauthorizeLogin(userID, driveID, token, nil, nil)
+}
+
+func (s *Store) ReauthorizeLogin(userID, driveID string, token *model.TokenInfo, box *string, generation *uint64) (*model.Account, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list, err := s.readAccountsUnlocked()
@@ -289,8 +328,14 @@ func (s *Store) ReauthorizeAccount(userID, driveID string, token *model.TokenInf
 		if account.UserID != userID {
 			continue
 		}
+		if generation != nil && s.loginGenerations[userID] != *generation {
+			return nil, errInvalid("原账号登录信息已变化，请重新操作")
+		}
 		if account.DriveID != driveID {
 			return nil, errInvalid("授权返回的网盘空间与原账号不一致")
+		}
+		if box != nil {
+			account.LoginBox = *box
 		}
 		account.Token = token
 		account.AuthState = ""

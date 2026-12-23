@@ -22,6 +22,24 @@ type TokenResolver func(userID, driveID string) (*model.TokenInfo, error)
 
 var tokenResolver TokenResolver
 
+var passwordResolver func(*model.TokenInfo, string) string
+
+func SetPasswordResolver(resolve func(*model.TokenInfo, string) string) { passwordResolver = resolve }
+
+// ReloginPassword 仅供原本支持会话失效重登的驱动使用，兼容旧会话内的密码。
+func ReloginPassword(provider string, tok *model.TokenInfo, username, legacy string) string {
+	if tok == nil || username == "" || tok.TokenFrom != "" && tok.TokenFrom != provider {
+		return ""
+	}
+	if legacy != "" {
+		return legacy
+	}
+	if passwordResolver == nil || tok.TokenFrom != provider {
+		return ""
+	}
+	return passwordResolver(tok, username)
+}
+
 // SetTokenResolver installs the store-backed token resolver (called once at
 // startup by the app wiring).
 func SetTokenResolver(fn TokenResolver) { tokenResolver = fn }

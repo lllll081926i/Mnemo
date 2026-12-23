@@ -5,7 +5,7 @@ import { listAccounts, listProviders, prewarmRootDirectories, removeAccount, onE
 import { applyAppearance, getLastDriveSelection, setLastDriveSelection, clearLastDriveSelection, getAccountAlias, getAccountCustomIcon, setAccountCustomMeta, useOrderedAccounts } from './appearance'
 import WorkspaceView from './views/WorkspaceView.vue'
 import { accountHealth, healthLabels, recordAccountHealth, syncAccountAuthState } from './workspace'
-import { AccountRecordCounts, refreshAccountNow } from './api'
+import { AccountRecordCounts, refreshAccountNow, forgetLoginPassword } from './api'
 import AccountRail from './components/AccountRail.vue'
 import AccountAvatar from './components/AccountAvatar.vue'
 import UiIcon from './components/UiIcon.vue'
@@ -128,6 +128,16 @@ function repairTask(request) {
   const account = accounts.value.find(item => item.user_id === request.userId)
   if (!account) { toast('原账号已移除，请先核对任务所属账号', 'warn'); return }
   openReauthorization(account)
+}
+function confirmForgetPassword(account) {
+  infoAcc.value = null
+  askConfirm('移除「' + accountName(account) + '」在本机保存的登录密码？当前会话和网盘文件将保留。登录过期后可能需要手动输入密码。', async () => {
+    try {
+      await forgetLoginPassword(account.user_id)
+      await refresh()
+      toast('已移除本机登录密码', 'success')
+    } catch { toast('移除密码失败，请检查本机账号存储', 'error') }
+  }, { title: '忘记密码', okText: '忘记密码', danger: true })
 }
 function openReauthorization(account) {
   if (!account) return
@@ -694,7 +704,12 @@ onBeforeUnmount(() => {
       <div class="kv-row"><span class="kv-label">状态</span><span>{{ healthLabels[accountHealth[infoAcc.user_id]?.status] || '未检查' }}</span></div>
       <p v-if="accountHealth[infoAcc.user_id]?.checkedAt" class="hint">最近检查：{{ new Date(accountHealth[infoAcc.user_id].checkedAt).toLocaleString() }}</p>
       <p v-if="accountHealth[infoAcc.user_id]?.message" class="form-error" role="alert">{{ accountHealth[infoAcc.user_id].message }}</p>
-      <div class="panel-row" style="margin: 10px 0 12px; gap: 8px;"><button class="btn sm" :disabled="checkingAccount" @click="checkAccount">{{ checkingAccount ? '检查中…' : '检查' }}</button><button v-if="infoAcc.auth_state === 'reauth_required' || accountHealth[infoAcc.user_id]?.status === 'auth'" class="btn sm primary" @click="openReauthorization(infoAcc)">重新登录</button><button v-if="accountHealth[infoAcc.user_id]?.status === 'network'" class="btn sm" @click="infoAcc = null; switchTab('settings')">网络设置</button></div>
+      <div class="panel-row" style="margin: 10px 0 12px; gap: 8px;"><button class="btn sm" :disabled="checkingAccount" @click="checkAccount">{{ checkingAccount ? '检查中…' : '检查' }}</button><button v-if="infoAcc.password_login || infoAcc.auth_state === 'reauth_required' || accountHealth[infoAcc.user_id]?.status === 'auth'" class="btn sm primary" @click="openReauthorization(infoAcc)">重新登录</button><button v-if="accountHealth[infoAcc.user_id]?.status === 'network'" class="btn sm" @click="infoAcc = null; switchTab('settings')">网络设置</button></div>
+      <div v-if="infoAcc.password_login" class="kv-row">
+        <span class="kv-label">本机密码</span>
+        <span>{{ infoAcc.has_saved_login ? '已加密保存' : infoAcc.has_legacy_password ? '旧版会话中已保留' : '未保存' }}</span>
+        <button v-if="infoAcc.has_saved_login || infoAcc.has_legacy_password" class="btn sm" @click="confirmForgetPassword(infoAcc)">忘记密码</button>
+      </div>
       <div class="kv-row"><span class="kv-label">账号</span><span style="user-select:text">{{ accountName(infoAcc) }}</span></div>
       <div class="kv-row"><span class="kv-label">网盘</span><span>{{ providerLabel(infoAcc) }}</span></div>
       <div class="kv-row" v-if="infoAcc.usage && (infoAcc.usage.size || infoAcc.usage.type === 'unlimited')">

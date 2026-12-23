@@ -123,6 +123,10 @@ type ConnConfig struct {
 // Account is the persisted session record. UserID is the primary key and is
 // namespaced by provider prefix (e.g. pikpak_xxx).
 type Account struct {
+	LoginBox            string                     `json:"-"`
+	HasSavedLogin       bool                       `json:"has_saved_login,omitempty"`
+	HasLegacyPassword   bool                       `json:"has_legacy_password,omitempty"`
+	PasswordLogin       bool                       `json:"password_login,omitempty"`
 	CapabilityOverrides map[string]bool            `json:"capability_overrides,omitempty"`
 	CapabilityStates    map[string]CapabilityState `json:"capability_states,omitempty"`
 	UserID              string                     `json:"user_id"`

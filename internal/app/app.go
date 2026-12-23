@@ -323,6 +323,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	// token resolver so drive ops can load sessions
+	drive.SetPasswordResolver(st.PasswordForDrive)
 	drive.SetTokenResolver(func(userID, driveID string) (*model.TokenInfo, error) {
 		acc, err := st.GetAccount(userID)
 		if err != nil {
@@ -655,6 +656,10 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 	if config == nil {
 		config = map[string]string{}
 	}
+	passwordChoice, err := a.preparePasswordLogin(provider, expectedUser, config)
+	if err != nil {
+		return nil, err
+	}
 	var captchaSession *captcha.Session
 	captchaVerified := strings.EqualFold(strings.TrimSpace(config["captcha_verified"]), "true")
 	captchaNeedsConfirmation := strings.EqualFold(strings.TrimSpace(config["captcha_requires_confirmation"]), "true")
@@ -712,9 +717,12 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 			logging.Info("provider login challenge required", "provider", provider, "session_id", captchaSession.ID)
 			return nil, fmt.Errorf("%w\nsession=%s", err, captchaSession.ID)
 		}
-		logging.Warn("provider login failed", "provider", provider, "error", err, "duration", logging.Duration(started))
+		logging.Warn("provider login failed", "provider", provider, "duration", logging.Duration(started))
 		if captchaSession != nil {
 			captcha.CloseSession(captchaSession.ID)
+		}
+		if password := config["password"]; password != "" && strings.Contains(err.Error(), password) {
+			return nil, errors.New("登录失败，请核对账号和密码")
 		}
 		return nil, err
 	}
@@ -765,23 +773,25 @@ func (a *App) ProviderLogin(provider string, config map[string]string) (*model.A
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if expectedUser != "" {
-		if acc.UserID != expectedUser {
-			return nil, errors.New("授权返回的是另一个账号，请在授权页面选择原账号后重试")
+	if expectedUser != "" && acc.UserID != expectedUser {
+		return nil, errors.New("授权返回的是另一个账号，请选择原账号后重试")
+	}
+	var loginBox *string
+	if passwordChoice.active || (allowsPasswordLogin(provider) && store.HasSessionPassword(tok)) {
+		if err := st.PrepareLoginPassword(acc, strings.TrimSpace(config["username"]), config["password"], passwordChoice.remember); err != nil {
+			return nil, err
 		}
-		updated, err := st.ReauthorizeAccount(expectedUser, acc.DriveID, tok)
+		loginBox = &acc.LoginBox
+	}
+	if expectedUser != "" {
+		updated, err := st.ReauthorizeLogin(expectedUser, acc.DriveID, tok, loginBox, passwordChoice.generation)
 		if err != nil {
 			return nil, fmt.Errorf("无法更新原账号: %w", err)
 		}
 		return a.finishReauthorization(updated), nil
 	}
-	if prior, lookupErr := st.GetAccount(acc.UserID); lookupErr == nil && prior != nil {
-		acc.Order = prior.Order
-		acc.CustomName = prior.CustomName
-		acc.CustomIcon = prior.CustomIcon
-	}
 	acc.AuthState = ""
-	if err := st.SaveAccount(acc); err != nil {
+	if err := st.SaveLogin(acc, loginBox == nil); err != nil {
 		logging.Error("provider account persistence failed", "provider", provider, "error", err)
 		return nil, err
 	}
@@ -1003,10 +1013,14 @@ func normalizedDriveID(provider, accountID, preferred string) string {
 
 // 仅将展示资料传给界面，连接凭据留在驱动层。
 func accountForDisplay(account *model.Account) *model.Account {
-	if account == nil || account.Token == nil {
-		return account
+	if account == nil {
+		return nil
 	}
 	out := *account
+	displayPasswordState(&out, account)
+	if account.Token == nil {
+		return &out
+	}
 	t := account.Token
 	out.Token = &model.TokenInfo{
 		TokenFrom: t.TokenFrom, ProviderAccountID: t.ProviderAccountID, UserID: t.UserID, UserName: t.UserName, NickName: t.NickName, Name: t.Name, Avatar: t.Avatar,

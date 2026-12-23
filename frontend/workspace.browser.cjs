@@ -134,6 +134,61 @@ async function main() {
     window.go={app:{App:new Proxy(api,{get:(target,key)=>(...args)=>{window.__qaCalls.push({method:key,args});return target[key] ? target[key](...args) : Promise.resolve(null)}})}}
   }, { themeQA: ['QA_THEME_ONLY', 'QA_PAGE_MOTION_ONLY', 'QA_FILE_PREVIEW_ONLY', 'QA_FILE_SCROLL_ONLY', 'QA_COLUMNS_KEYBOARD_ONLY'].some(flag => process.env[flag] === '1'), railMotionQA: process.env.QA_RAIL_MOTION_ONLY === '1', previewQA: process.env.QA_FILE_PREVIEW_ONLY === '1', startupQA: process.env.QA_STARTUP_ONLY === '1', shareImportQA: process.env.QA_SHARE_IMPORT_ONLY === '1', offlineQA: process.env.QA_TRANSFER_OFFLINE_ONLY === '1', fileScrollQA: process.env.QA_FILE_SCROLL_ONLY === '1' })
   try {
+    if (process.env.QA_PASSWORD_ONLY === '1') {
+      await page.addInitScript(() => {
+        const app = window.go.app.App
+        const acc = { user_id: 'thunder_demo', drive_id: 'thunder:demo', custom_name: '测试账号', password_login: true, has_saved_login: true, token: { tokenfrom: 'thunder' } }
+        app.ListAccounts = async () => [{ ...acc }]
+        app.ListProviders = async () => [{ ID: 'thunder', Meta: { label: '迅雷网盘', icon: 'drive-icons/thunder.svg', rootKey: 'root' }, Capabilities: { download: true }, Login: {
+          fields: [
+            { key: 'login_mode', type: 'select', purpose: 'mode', default: 'password', label: '登录方式', options: [{ value: 'password' }, { value: 'sms' }] },
+            { key: 'username', type: 'text', purpose: 'account', label: '手机号', required: true },
+            { key: 'password', type: 'password', purpose: 'password', label: '密码', modes: ['password'] },
+            { key: 'sms_code', type: 'text', purpose: 'sms', label: '短信验证码', modes: ['sms'] },
+          ],
+        } }]
+        app.RefreshAccount = app.RefreshAccountNow = app.ProviderLogin = async () => ({ ...acc })
+        app.ForgetLoginPassword = async () => { acc.has_saved_login = false }
+      })
+      page.setDefaultTimeout(7000)
+      await page.setViewportSize({ width: 1024, height: 680 })
+      await page.goto(process.env.QA_URL || 'http://127.0.0.1:5173')
+      const openInfo = async () => {
+        await page.locator('.rail-list .rail-icon').first().click({ button: 'right' })
+        await page.getByRole('menuitem', { name: '账号信息', exact: true }).click()
+        await page.getByRole('dialog', { name: '账号信息' }).waitFor()
+        await page.waitForTimeout(260)
+      }
+      await openInfo()
+      await page.getByText('已加密保存', { exact: true }).waitFor()
+      await page.screenshot({ path: path.join(output, 'password-info.png') })
+      await page.getByRole('button', { name: '重新登录', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: '重新登录' })
+      await dialog.getByText('手动输入', { exact: true }).waitFor()
+      assert.equal(await dialog.locator('input[type=password]').count(), 0)
+      await page.waitForTimeout(260)
+      await page.screenshot({ path: path.join(output, 'password-saved.png') })
+      await dialog.getByText('手动输入', { exact: true }).click()
+      assert.equal(await dialog.getByRole('checkbox').isChecked(), false)
+      const visible = await dialog.locator('.login-remember').evaluate(el => el.getBoundingClientRect().bottom <= el.closest('form').querySelector('.login-actions').getBoundingClientRect().top)
+      assert(visible, '密码保存说明被按钮栏遮挡')
+      await page.screenshot({ path: path.join(output, 'password-manual.png') })
+      await dialog.getByText('使用已保存密码', { exact: true }).click()
+      await dialog.getByRole('button', { name: '登录', exact: true }).click()
+      await dialog.waitFor({ state: 'detached' })
+      const args = await page.evaluate(() => window.__qaCalls.find(call => call.method === 'ProviderLogin').args)
+      assert.equal(args[1].use_saved_password, 'true')
+      assert.equal(args[1].reauth_user_id, 'thunder_demo')
+      assert(!('username' in args[1]) && !('password' in args[1]))
+      await openInfo()
+      await page.getByRole('button', { name: '忘记密码', exact: true }).click()
+      await page.getByRole('dialog', { name: '忘记密码' }).getByRole('button', { name: '忘记密码', exact: true }).click()
+      await openInfo()
+      await page.getByText('未保存', { exact: true }).waitFor()
+      assert.deepEqual(errors, [])
+      console.log('本机密码状态、切换输入、后台重登和忘记密码均通过')
+      return
+    }
     if (process.env.QA_MANAGED_TRASH_ONLY === '1') {
       await page.addInitScript(() => {
         const app = window.go.app.App

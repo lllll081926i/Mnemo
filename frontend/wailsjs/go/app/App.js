@@ -182,6 +182,10 @@ export function ForceQuit() {
   return window['go']['app']['App']['ForceQuit']();
 }
 
+export function ForgetLoginPassword(arg1) {
+  return window['go']['app']['App']['ForgetLoginPassword'](arg1);
+}
+
 export function GetDirectoryCache(arg1) {
   return window['go']['app']['App']['GetDirectoryCache'](arg1);
 }

@@ -25,7 +25,7 @@ copy: false
 | AES-128-ECB 签名 | ✅ | `crypto.go:12-28` aesEncryptToHex + `client.go:143-155` signParams | 无 |
 | UUID 生成 | ✅ | `crypto.go:38-44` newDeviceUuid v4 + `client.go:257-281` fetchILanzouUuid 服务器 getUuid | 无 |
 | RefreshAccount | ✅ | `client.go` account/map 校验、过期自动重登并更新容量 | 无（比旧版更完整） |
-| 请求级自动重登 | ✅ | `client.go:86-130` request code -1/-2 或 token 空时重登重放 | 无 |
+| 请求级自动重登 | ✅ | 有已保存密码或旧版会话密码时，请求返回 -1/-2 或令牌为空才尝试重登 | 无 |
 | 风控限速 | ✅ | `client.go:22-38` throttle 260ms | 无 |
 | 自动重登持久化 | ✅ | `client.go` 重登成功后更新当前 `TokenInfo`，由 facade 统一落库 | 已覆盖请求级回归测试 |
 

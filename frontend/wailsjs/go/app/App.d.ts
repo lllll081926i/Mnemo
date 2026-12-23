@@ -96,6 +96,8 @@ export function FileThumbnails(arg1:string,arg2:string,arg3:Record<string, strin
 
 export function ForceQuit():Promise<void>;
 
+export function ForgetLoginPassword(arg1:string):Promise<void>;
+
 export function GetDirectoryCache(arg1:string):Promise<Array<model.File>>;
 
 export function GetDownloadDirectory():Promise<string>;

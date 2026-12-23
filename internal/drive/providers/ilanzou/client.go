@@ -146,8 +146,12 @@ func (d *Driver) request(ctx context.Context, c drive.Context, pathName string, 
 		return nil, nil, err
 	}
 	code := numOf(j["code"])
-	if proved && (code == -1 || code == -2 || token == "") && cr != nil && cr.Username != "" && cr.Password != "" {
-		login, lerr := ilanzouLogin(ctx, cr.Username, cr.Password, cr.UUID)
+	if proved && (code == -1 || code == -2 || token == "") && cr != nil && cr.Username != "" {
+		password := drive.ReloginPassword(model.ProviderIlanzou, c.Token, cr.Username, cr.Password)
+		if password == "" {
+			return nil, nil, drive.AuthExpired("优享版蓝奏云登录已失效，请重新登录")
+		}
+		login, lerr := ilanzouLogin(ctx, cr.Username, password, cr.UUID)
 		if lerr != nil {
 			return nil, nil, fmt.Errorf("优享版蓝奏云自动登录失败: %w", lerr)
 		}

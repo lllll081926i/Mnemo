@@ -2319,7 +2319,6 @@ func authLogin(ctx context.Context, req drive.AuthRequest) (*model.TokenInfo, er
 	}
 	if u := req.Config["username"]; u != "" {
 		stored["username"] = u
-		stored["password"] = req.Config["password"]
 		stored["account"] = account
 	}
 	tok := &model.TokenInfo{

@@ -102,13 +102,17 @@ function handlePikPakRateLimit(error) {
   return true
 }
 const errorText = ref('')
+const loginAlert = ref(null)
+watch(errorText, message => {
+  if (message) loginAlert.value?.scrollIntoView?.({ block: 'nearest' })
+}, { flush: 'post' })
 function friendlyLoginError(reason, action = '登录网盘') {
   if (props.reauthAccount) {
     const detail = formatErrorText(reason?.cause || reason)
     if (detail.includes('授权返回的是另一个账号')) return '授权返回的是另一个账号。请在授权页面选择原账号后重试。'
     if (detail.includes('授权返回的网盘空间与原账号不一致')) return '授权返回的网盘空间与原账号不一致。原账号未修改。'
   }
-  return driveErrorNotice(reason, action).message
+  return driveErrorNotice(reason?.cause || reason, action).message
 }
 const pan139SMSRequired = ref(false)
 const passwordVisibility = ref({})
@@ -188,6 +192,25 @@ const isOAuthField = (field) => field.type === 'oauth'
 const isOAuth = computed(() => !isMounted.value && fields.value.length > 0 && fields.value.every(isOAuthField))
 const visibleFields = computed(() => loginFields(provider.value?.Login, declaredMethod.value))
 const activeFields = computed(() => visibleFields.value.filter(isLoginFieldVisible))
+const rememberPassword = ref(false)
+const useSaved = ref(!!props.reauthAccount?.has_saved_login)
+const passwordMode = computed(() => !isMounted.value && !isOAuth.value && (!form.value.login_mode || form.value.login_mode === 'password') &&
+  activeFields.value.some(f => f.key === 'username') && activeFields.value.some(f => f.key === 'password' && f.type === 'password'))
+const usingSaved = computed(() => passwordMode.value && useSaved.value && !!props.reauthAccount?.has_saved_login)
+const shownLoginFields = computed(() => usingSaved.value ? activeFields.value.filter(f => !['username', 'password'].includes(f.key)) : activeFields.value)
+function switchSaved() {
+  if (busy.value) return
+  resetThunderVerification()
+  resetCaptcha(providerId.value === 'pikpak')
+  pan189Captcha.value = ''
+  errorText.value = ''
+  delete form.value.password
+  delete form.value.username
+  delete form.value.validate_code
+  passwordVisibility.value = {}
+  useSaved.value = !useSaved.value
+  rememberPassword.value = false
+}
 const hasRefreshToken = computed(() => String(form.value.refresh_token || '').trim() !== '')
 function isFieldRequired(field) {
   if (!field.purpose && loginModeField.value && ['password', 'sms_code'].includes(field.key)) return field.key === (form.value.login_mode === 'sms' ? 'sms_code' : 'password')
@@ -350,6 +373,8 @@ function cancelOAuth() {
 }
 watch(providerId, (v, previous) => {
   cancelOAuth()
+  rememberPassword.value = false
+  useSaved.value = false
   resetThunderVerification()
   info('login', 'login provider selected', { provider: v, previous_provider: previous || '' })
   localStorage.setItem('login_provider', v)
@@ -363,6 +388,7 @@ watch(providerId, (v, previous) => {
 })
 
 watch(() => form.value.login_mode, () => {
+  rememberPassword.value = false
   resetThunderVerification()
   pan139SMSRequired.value = false
   pan189Captcha.value = ''
@@ -675,11 +701,14 @@ async function sendPan189Sms() {
 
 function parsePan139SMSRequired(err) {
   if (!/pan139_sms_required/i.test(String(err))) return false
-  pan139SMSRequired.value = true
+  const saving = rememberPassword.value
   form.value.login_mode = 'sms'
+  pan139SMSRequired.value = true
   form.value.sms_code = ''
   const detail = String(err).split(/\r?\n/).slice(1).join('\n').trim()
   errorText.value = detail ? `${detail}\n请获取并填写短信验证码` : '请获取并填写短信验证码'
+  if (!form.value.username) errorText.value += '。请先填写原账号手机号。'
+  if (saving) errorText.value += ' 本次改用短信登录，不保存新密码。'
   return true
 }
 
@@ -699,6 +728,10 @@ function validate() {
     return ''
   }
   if (isOAuth.value) return '' // OAuth 无表单校验
+  if (usingSaved.value) {
+    if (pan189Captcha.value && !String(form.value.validate_code || '').trim()) return '请填写图形验证码'
+    return ''
+  }
   const value = (key) => String(form.value[key] || '').trim()
   if (declaredMethod.value) {
     for (const key of declaredMethod.value.requiredKeys || []) {
@@ -804,7 +837,13 @@ async function submit() {
       }
     } else {
       if (attemptOAuth) oauthAttempt = crypto.randomUUID()
-      await login(attemptProvider, { ...form.value, ...(attemptOAuth ? { oauth_attempt_id: oauthAttempt } : {}), ...(props.reauthAccount ? { reauth_user_id: props.reauthAccount.user_id } : {}) })
+      const config = { ...form.value }
+      if (usingSaved.value) {
+        delete config.username
+        delete config.password
+        config.use_saved_password = 'true'
+      } else if (passwordMode.value && rememberPassword.value) config.remember_password = 'true'
+      await login(attemptProvider, { ...config, ...(attemptOAuth ? { oauth_attempt_id: oauthAttempt } : {}), ...(props.reauthAccount ? { reauth_user_id: props.reauthAccount.user_id } : {}) })
     }
     if (loginModalDisposed || providerId.value !== attemptProvider) return
     const successMessage = props.reauthAccount ? '原账号已重新登录' : attemptOAuth
@@ -843,7 +882,7 @@ async function submit() {
         if (attemptProvider === 'thunder') resetThunderVerification()
         errorText.value = friendlyLoginError(e)
       }
-		warn('login', 'login form submit failed', { provider: attemptProvider, error: formatErrorText(e) })
+		warn('login', 'login form submit failed', { provider: attemptProvider })
     } catch (handlerError) {
       // Error rendering must never leave the submit button stuck in busy state.
       errorText.value = friendlyLoginError(handlerError)
@@ -901,7 +940,7 @@ async function submit() {
                 <span class="login-provider-logo"><img :src="providerIconUrl(provider.Meta)" alt="" /></span>
                 <div class="login-provider-intro"><strong>{{ provider.Meta.label }}</strong><span v-if="isOAuth">将在浏览器中完成授权</span></div>
               </div>
-              <div class="login-form-content" :key="providerId">
+              <div class="login-form-content" :class="{ 'login-password-mode': passwordMode }" :key="providerId">
                 <p v-if="reauthAccount" class="hint">正在重新登录「{{ accountName(reauthAccount) }}」。原有任务和收藏将保留。</p>
                 <!-- 挂载存储（WebDAV / S3） -->
                 <div v-if="isMounted && reauthAccount" class="login-section">
@@ -967,8 +1006,12 @@ async function submit() {
                   <div v-if="hasPasswordSmsSwitch" class="login-method-switch" role="group" aria-label="登录方式">
                     <button v-for="method in loginMethodOptions" :key="method.value" type="button" :class="{ active: form.login_mode === method.value }" :aria-pressed="form.login_mode === method.value" :disabled="busy || smsBusy || thunderOpening" @click="form.login_mode = method.value">{{ method.label }}</button>
                   </div>
-                  <div v-if="activeFields.length" class="login-section">
-                    <div v-for="f in activeFields" :key="f.key" class="field login-field" :class="{ 'login-sms-field': f.key === 'sms_code' && ['thunder', 'pan139', 'pan189', 'guangya'].includes(providerId) && !(providerId === 'guangya' && hasRefreshToken) }">
+                  <div v-if="passwordMode && reauthAccount?.has_saved_login" class="login-saved">
+                    <span>{{ usingSaved ? '将使用本机加密保存的账号和密码' : '请填写原账号和密码' }}</span>
+                    <button type="button" class="btn sm" :disabled="busy || smsBusy" @click="switchSaved">{{ usingSaved ? '手动输入' : '使用已保存密码' }}</button>
+                  </div>
+                  <div v-if="shownLoginFields.length" class="login-section">
+                    <div v-for="f in shownLoginFields" :key="f.key" class="field login-field" :class="{ 'login-sms-field': f.key === 'sms_code' && ['thunder', 'pan139', 'pan189', 'guangya'].includes(providerId) && !(providerId === 'guangya' && hasRefreshToken) }">
                       <label :for="'login-field-' + f.key">{{ f.label }}</label>
                       <textarea v-if="f.multiline && f.type !== 'password'" :id="'login-field-' + f.key" class="textarea" v-model="form[f.key]" :placeholder="f.placeholder || ''" rows="3"></textarea>
                       <UiSelect v-else-if="f.type === 'select'" :id="'login-field-' + f.key" v-model="form[f.key]" :aria-label="f.label" :options="f.options || []" block />
@@ -991,6 +1034,10 @@ async function submit() {
                         <button class="btn sm" :disabled="busy || smsBusy || smsCountdown > 0 || !!thunderVerification" type="button" @click="sendThunderSms">{{ smsBusy ? '发送中…' : (smsCountdown > 0 ? smsCountdown + ' 秒后重发' : '获取验证码') }}</button>
                       </div>
                     </div>
+                  </div>
+                  <div v-if="passwordMode && !usingSaved" class="login-remember">
+                    <label><input type="checkbox" v-model="rememberPassword" :disabled="busy" />在本机加密保存账号和密码</label>
+                    <p class="hint">{{ (reauthAccount?.has_saved_login || reauthAccount?.has_legacy_password) && !rememberPassword ? '本次手动登录成功后，将移除原密码。' : '仅在验证成功后保存。可在账号信息中忘记密码。共用电脑请勿勾选。' }}</p>
                   </div>
                 </template>
 
@@ -1031,7 +1078,7 @@ async function submit() {
                 </div>
 
                 <!-- 统一错误提示（带 Shake 抖动动画） -->
-                <div v-if="errorText" class="form-error" role="alert">
+                <div v-if="errorText" ref="loginAlert" class="form-error" role="alert">
                   <UiIcon name="warning" :size="14" /><span>{{ errorText }}</span>
                 </div>
               </div>
@@ -1142,9 +1189,11 @@ async function submit() {
 }
 .login-form-content {
   display: grid; align-content: start; gap: 16px; flex: 1; min-height: 0;
-  padding: 22px 24px; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain;
+  padding: 22px 24px; overflow-y: auto; overscroll-behavior: contain;
 }
-.login-form-content::-webkit-scrollbar { display: none; }
+.login-form-content.login-password-mode { gap: 11px; padding-block: 14px; }
+.login-password-mode .login-section { gap: 12px; }
+.login-form-content { scrollbar-width: thin; }
 .login-section { display: grid; gap: 18px; width: 100%; min-width: 0; }
 .login-advanced { border-top: 1px solid var(--border-light); padding-top: 14px; }
 .login-advanced > summary, .login-consent summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
@@ -1168,6 +1217,11 @@ async function submit() {
 .login-method-switch > button:focus-visible { outline: none; box-shadow: var(--ring-focus); }
 .login-method-switch > button:disabled { cursor: wait; opacity: .62; }
 .login-field { margin: 0 !important; }
+.login-saved, .login-remember label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.login-saved { flex-wrap: wrap; justify-content: space-between; background: var(--bg-subtle); border-radius: var(--radius-sm); padding: 12px; }
+.login-remember label { cursor: pointer; }
+.login-remember input { accent-color: var(--color-primary); margin: 0; }
+.login-remember .hint { margin: 6px 0 0; }
 .login-field > .input, .login-field .password-input-wrap > .input { min-height: 44px; padding-block: 10px; border-radius: var(--radius-sm); }
 .login-field > .textarea { border-radius: var(--radius-sm); }
 .login-sms-field { position: relative; }

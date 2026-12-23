@@ -281,7 +281,7 @@ func (d *Driver) RefreshAccount(ctx context.Context, c drive.Context, token *mod
 	if uid != "" {
 		return token, nil
 	}
-	if cr == nil || cr.Type != "account" || cr.Account == "" || cr.Password == "" {
+	if cr == nil || cr.Type != "account" || cr.Account == "" {
 		return nil, drive.AuthExpired("蓝奏 Cookie 已失效，请重新登录")
 	}
 	_, _, _, err := d.reloginAccount(ctx, c, baseURL)

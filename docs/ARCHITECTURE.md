@@ -34,7 +34,7 @@ internal/netx      HTTP/上传/哈希/限速 工具
 
 | 场景 | 路径 |
 |------|------|
-| 登录 | 前端 → app.ProviderLogin → provider.Auth → store.SaveAccount → 事件 account:changed |
+| 登录 | 前端 → app.ProviderLogin → provider.Auth → store.SaveLogin / ReauthorizeLogin → 事件 account:changed |
 | 列表 | app.ListDir / app.ListDirPage → drive ops → driver.List / ListPaged → model.File[] |
 | 下载 | app.DownloadFile / app.DownloadFolder → transfer/manager → driver.GetDownloadURL → dlengine 分段下载 |
 | 上传 | app.UploadFiles → transfer upload queue → driver.UploadOneFile（queue/direct 按能力） |
@@ -52,6 +52,14 @@ internal/netx      HTTP/上传/哈希/限速 工具
 光鸭通过内部 `DownloadURL.AllowLastModifiedFallback` 兼容下载探测与分段响应的修改时间差异。匹配的强 ETag 优先于修改时间；没有匹配强 ETag 时，仅修改时间差异允许停止全部分段、废弃分片断点并重新获取一条完整响应。恢复仍校验 ETag 和完整长度，不拼接不同响应的文件内容。
 
 普通下载、目录同步与跨盘迁移共用下载设置供应器和全局令牌桶。大文件 HTTP 无总时限，网络阻塞读取默认 60 秒空闲超时，不计限速或目标上传背压；临时 HTTP 状态有界重试并协调单下载内的 Retry-After。迁移的流式路径仍为顺序流。完整配置、性能证据和公网待测项见 [下载引擎审计](DOWNLOAD_ENGINE_AUDIT_2026-10-04.md)。
+
+## 本机密码
+
+只有声明账号和密码字段的登录方式接受 `remember_password`。服务商确认身份后，存储层移除会话中的临时密码。用户选择保存时才将登录名与密码用独立的 AES-256-GCM 密钥加密。附加认证数据绑定版本、网盘、账号和空间。Windows 使用 DPAPI，macOS 使用 Keychain，Linux 使用 Secret Service。密钥读回、密文解密或账号文件写入核对失败均不报告成功。新密码不使用旧版文件密钥回退。
+
+重新登录通过 `reauth_user_id` 与 `use_saved_password` 指定原账号。后端核对服务商、账号、空间及登录代次，界面只接收保存状态。123 云盘、天翼云盘、蓝奏云和蓝奏云优享版在已有的会话续期失败路径按需读取密码。短信验证码、滑块验证结果和授权令牌不作为密码保存。
+
+旧版会话里的密码可继续用于原有续期逻辑。重新使用密码登录时按本次选择更新。`ForgetLoginPassword` 同时移除独立密文和旧版会话中的密码，并更新登录代次，防止正在执行的旧请求把密码写回。忘记密码不注销云端授权，也不清理用户已有的外部备份。
 
 ## 依赖方向
 

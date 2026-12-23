@@ -36,9 +36,7 @@ func ParseSession(raw string) *Session {
 	return nil
 }
 
-// sessionOf loads the session from the account token. AccessToken holds the
-// session key (legacy keeps them in sync); RefreshToken holds the full JSON
-// session including username/password for silent re-login.
+// 兼容旧会话的内嵌密码，新密码只在续期失败后读取。
 func sessionOf(tok *model.TokenInfo) (*Session, error) {
 	if tok == nil || tok.AccessToken == "" {
 		return nil, drive.AuthExpired("天翼云盘未登录")
@@ -418,14 +416,18 @@ func (d *Driver) refreshSessionOnce(ctx context.Context, tok *model.TokenInfo, s
 	if sess == nil {
 		return nil, drive.AuthExpired("天翼云盘 Session 缺失，请重新登录")
 	}
+	password := sync.OnceValue(func() string {
+		return drive.ReloginPassword(providerID, tok, sess.Username, sess.Password)
+	})
 	relogin := func() (*Session, error) {
-		if sess.Username == "" || sess.Password == "" {
+		if password() == "" {
 			return nil, errors.New("无法刷新 189 Session")
 		}
-		next, err := loginWithCreds(ctx, sess.Username, sess.Password, "")
+		next, err := loginWithCreds(ctx, sess.Username, password(), "")
 		if err != nil {
 			return nil, err
 		}
+		next.Password = sess.Password
 		next.CloudType = sess.CloudType
 		next.FamilyID = sess.FamilyID
 		next.FamilyName = sess.FamilyName
@@ -468,11 +470,11 @@ func (d *Driver) refreshSessionOnce(ctx context.Context, tok *model.TokenInfo, s
 				}
 				return d.refreshSessionOnce(ctx, tok, next, false)
 			}
-			if sess.Username == "" || sess.Password == "" {
+			if password() == "" {
 				return nil, refreshErr
 			}
 		}
-		if sess.Username != "" && sess.Password != "" {
+		if password() != "" {
 			return relogin()
 		}
 		return nil, drive.AuthExpired("天翼云盘 Session 已失效，请重新登录")
@@ -494,7 +496,7 @@ func (d *Driver) refreshSessionOnce(ctx context.Context, tok *model.TokenInfo, s
 		}
 		return &next, nil
 	}
-	if sess.Username != "" && sess.Password != "" {
+	if password() != "" {
 		return relogin()
 	}
 	return nil, pan189SessionError(status, j)

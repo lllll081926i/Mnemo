@@ -1046,6 +1046,9 @@ export namespace model {
 	    }
 	}
 	export class Account {
+	    has_saved_login?: boolean;
+	    has_legacy_password?: boolean;
+	    password_login?: boolean;
 	    capability_overrides?: Record<string, boolean>;
 	    capability_states?: Record<string, CapabilityState>;
 	    user_id: string;
@@ -1067,6 +1070,9 @@ export namespace model {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.has_saved_login = source["has_saved_login"];
+	        this.has_legacy_password = source["has_legacy_password"];
+	        this.password_login = source["password_login"];
 	        this.capability_overrides = source["capability_overrides"];
 	        this.capability_states = this.convertValues(source["capability_states"], CapabilityState, true);
 	        this.user_id = source["user_id"];

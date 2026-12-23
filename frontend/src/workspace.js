@@ -79,6 +79,9 @@ function rawErrorText(error) {
 export function driveErrorNotice(error, action = '网盘操作') {
   const text = rawErrorText(error)
   const normalized = text.toLowerCase()
+  if (/保存账号后核对失败/.test(text)) return { category: 'storage', type: 'error', message: '无法确认登录信息已保存，请检查账号目录后重新登录。' }
+  if (/系统密钥库不可用|保存密码后核对失败/.test(text)) return { category: 'storage', type: 'error', message: '本机密码未能安全保存。请解锁系统密钥库，或取消勾选后再登录。' }
+  if (/无法读取已保存的密码|没有可用的已保存密码/.test(text)) return { category: 'storage', type: 'error', message: '无法读取本机密码，请切换为手动输入。' }
   if (/webdav: DELETE/i.test(text)) {
     if (text.includes('坚果云拒绝删除顶层同步文件夹')) return { category: 'permission', type: 'warn', message: '坚果云拒绝删除顶层同步文件夹，请在坚果云网页端管理。未逐项删除文件。' }
     if (/DELETE 207/i.test(text)) return { category: 'response', type: 'warn', message: '文件夹可能只删除了部分内容，请刷新核对，并检查子项权限和文件锁。' }

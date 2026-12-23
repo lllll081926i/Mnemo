@@ -311,10 +311,14 @@ func lanzouAccountLogin(ctx context.Context, account, password string) (string, 
 // zt=9 and updates the in-memory token so drive.ops can persist it.
 func (d *Driver) reloginAccount(ctx context.Context, c drive.Context, baseURL string) (cookie, uid, vei string, err error) {
 	cr := parseLanzouCred(tokenRefresh(c))
-	if cr == nil || cr.Type != "account" || cr.Account == "" || cr.Password == "" {
-		return "", "", "", errors.New("蓝奏 Cookie 已过期，请重新登录")
+	if cr == nil || cr.Type != "account" || cr.Account == "" {
+		return "", "", "", drive.AuthExpired("蓝奏 Cookie 已过期，请重新登录")
 	}
-	cookie, err = lanzouAccountLogin(ctx, cr.Account, cr.Password)
+	password := drive.ReloginPassword(model.ProviderLanzou, c.Token, cr.Account, cr.Password)
+	if password == "" {
+		return "", "", "", drive.AuthExpired("蓝奏 Cookie 已过期，请重新登录")
+	}
+	cookie, err = lanzouAccountLogin(ctx, cr.Account, password)
 	if err != nil {
 		return "", "", "", err
 	}

@@ -98,6 +98,7 @@ const api = vi.hoisted(() => ({
   CancelThunderLogin: vi.fn().mockResolvedValue(undefined),
   refreshAccountSilently: vi.fn(),
   refreshAccountNow: vi.fn(),
+  forgetLoginPassword: vi.fn(),
   verifyDownload: vi.fn(),
   accountName: vi.fn((account) => account?.user_id || ''),
   providerMetaOf: vi.fn(() => ({ key: 'webdav', label: 'WebDAV' })),
@@ -1249,6 +1250,62 @@ describe('密码和短信登录切换', () => {
     expect(methods()[0].getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('加密保存默认关闭，切换短信会清除勾选，只有主动勾选才提交保存标志', async () => {
+    const wrapper = await prepare()
+    const checkbox = () => document.querySelector('.login-remember input')
+    expect(checkbox().checked).toBe(false)
+    checkbox().click()
+    methods()[1].click()
+    await nextTick()
+    expect(checkbox()).toBeNull()
+    methods()[0].click()
+    await nextTick()
+    expect(checkbox().checked).toBe(false)
+    await setDomInput(field('密码').querySelector('input'), 'test-password')
+    checkbox().click()
+    await wrapper.vm.submit()
+    expect(api.login).toHaveBeenCalledWith('thunder', expect.objectContaining({ remember_password: 'true', password: 'test-password' }))
+    expect(JSON.stringify([...storage.values()])).not.toContain('test-password')
+  })
+
+  it('重新登录不回填账号密码，读取失败后可以切换手动输入', async () => {
+    const reauthAccount = { user_id: 'thunder_42', has_saved_login: true }
+    api.login.mockRejectedValueOnce(new Error('无法读取已保存的密码'))
+    const wrapper = mountAttached(LoginModal, { props: { initialProvider: 'thunder', providers: [dualProvider('thunder')], reauthAccount }, global: { stubs: { UiIcon: true } } })
+    await nextTick()
+    expect(field('密码')).toBeUndefined()
+    expect(field('手机号')).toBeUndefined()
+    await wrapper.vm.submit()
+    const request = api.login.mock.calls[0][1]
+    expect(request).toMatchObject({ reauth_user_id: 'thunder_42', use_saved_password: 'true' })
+    expect(request).not.toHaveProperty('password')
+    expect(request).not.toHaveProperty('username')
+    expect(document.querySelector('.form-error').textContent).toContain('手动输入')
+    document.querySelector('.login-saved button').click()
+    await nextTick()
+    expect(field('密码').querySelector('input').value).toBe('')
+    expect(document.querySelector('.login-remember input').checked).toBe(false)
+    expect(document.querySelector('.login-remember').textContent).toContain('移除原密码')
+    await setDomInput(field('密码').querySelector('input'), 'sample')
+    document.querySelector('.login-saved button').click()
+    await nextTick()
+    expect(wrapper.vm.form.password).toBeUndefined()
+  })
+
+  it('移动云盘切换安全短信后不保存新密码', async () => {
+    const wrapper = await prepare('pan139')
+    api.login.mockRejectedValueOnce('pan139_sms_required\n需要短信验证')
+    await setDomInput(field('密码').querySelector('input'), 'test-password')
+    document.querySelector('.login-remember input').click()
+    await wrapper.vm.submit()
+    expect(document.querySelector('.form-error').textContent).toContain('不保存新密码')
+    expect(document.querySelector('.login-remember')).toBeNull()
+    expect(wrapper.vm.form.password).toBeUndefined()
+    await setDomInput(field('短信验证码').querySelector('input'), '123456')
+    await wrapper.vm.submit()
+    expect(api.login.mock.calls[1][1]).not.toHaveProperty('remember_password')
+  })
+
   it('迅雷可从登录页发送短信并无密码登录', async () => {
     const wrapper = await prepare()
     methods()[1].click()
@@ -1440,6 +1497,33 @@ describe('声明式授权来源', () => {
     expect(wrapper.vm.form.client_secret).toBeUndefined()
     expect(wrapper.vm.form.refresh_token).toBe('secret')
   })
+})
+
+describe('账号信息中的密码管理', () => {
+  it('仅在确认后忘记密码，并保留账号', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const account = { user_id: 'thunder_42', token: { name: '测试账号' }, password_login: true, has_saved_login: true }
+    api.listAccounts.mockResolvedValue([account])
+    api.listProviders.mockResolvedValue([])
+    api.GetSettings.mockResolvedValue({ theme: 'light', autoUpdate: false })
+    api.forgetLoginPassword.mockReset().mockResolvedValue(undefined)
+    const wrapper = mountAttached(App, { global: { stubs: { WorkspaceView: true, AccountAvatar: true } } })
+    await flushPromises()
+    wrapper.vm.infoAcc = account
+    await nextTick()
+    const info = document.querySelector('[aria-label="账号信息"]')
+    expect(info.textContent).toContain('已加密保存')
+    expect(info.textContent).toContain('重新登录')
+    ;[...info.querySelectorAll('button')].find(b => b.textContent === '忘记密码').click()
+    await nextTick()
+    expect(api.forgetLoginPassword).not.toHaveBeenCalled()
+    const dialog = document.querySelector('[aria-label="忘记密码"]')
+    expect(dialog.textContent).toContain('当前会话和网盘文件将保留')
+    ;[...dialog.querySelectorAll('button')].find(b => b.textContent === '忘记密码').click()
+    await flushPromises()
+    expect(api.forgetLoginPassword).toHaveBeenCalledExactlyOnceWith('thunder_42')
+  })
+  afterEach(() => vi.unstubAllGlobals())
 })
 
 describe('主窗口退出确认', () => {

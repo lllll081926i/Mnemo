@@ -24,7 +24,7 @@ search, copy, permanentDelete: false
 | Cookie 登录 | ✅ | `auth.go:34-43` loginLanzouWithCookie | 无 |
 | 账密登录 | ✅ | `auth.go:46-60` → `client.go:177-201` lanzouAccountLogin mlogin.php task=3 | 无 |
 | acwscv2 反爬 | ✅ | `acwscv2.go:30-33` solveAcwScV2 + `client.go:49-68` fetchText 3 次重试 | 无（算法源码级移植） |
-| RefreshAccount | ✅ | `lanzou.go:226-260` 校验 cookie + 失败时账密重登 | 无 |
+| RefreshAccount | ✅ | Cookie 失效且有已保存密码或旧版会话密码时尝试重登 | 无 |
 | 登录链路测试 | ✅ | `client_test.go` 覆盖 Cookie 登录、账密登录、失效后重登及凭据更新 | 使用本地 HTTP mock，不依赖真实账号 |
 
 ---

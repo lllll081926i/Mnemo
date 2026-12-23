@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"mnemo-go/internal/drive"
+	"mnemo-go/internal/model"
 )
 
 // downloadInfo is the resolved download result (mirrors the legacy shape).
@@ -57,7 +58,7 @@ func (d *Driver) downloadInfo(ctx context.Context, c drive.Context, fileID strin
 	}
 	accountUserID = firstNonEmpty(accountUserID, c.AccountID(), c.UserID)
 	info, authFailure := resolveILanzouDownload(ctx, fileID, accountUserID, token, uuid)
-	if !authFailure || cr == nil || cr.Username == "" || cr.Password == "" {
+	if !authFailure || cr == nil || cr.Username == "" {
 		return info
 	}
 	if err := d.reloginDownload(ctx, c); err != nil {
@@ -83,10 +84,14 @@ func (d *Driver) reloginDownload(ctx context.Context, c drive.Context) error {
 		return errors.New("未登录")
 	}
 	cr := parseCred(c.Token.RefreshToken)
-	if cr == nil || cr.Username == "" || cr.Password == "" {
+	if cr == nil || cr.Username == "" {
 		return drive.AuthExpired("优享版蓝奏云登录凭证已失效，无法自动重登")
 	}
-	login, err := ilanzouLogin(ctx, cr.Username, cr.Password, cr.UUID)
+	password := drive.ReloginPassword(model.ProviderIlanzou, c.Token, cr.Username, cr.Password)
+	if password == "" {
+		return drive.AuthExpired("优享版蓝奏云登录凭证已失效，无法自动重登")
+	}
+	login, err := ilanzouLogin(ctx, cr.Username, password, cr.UUID)
 	if err != nil {
 		return fmt.Errorf("优享版蓝奏云自动登录失败: %w", err)
 	}

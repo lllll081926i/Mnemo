@@ -31,10 +31,10 @@ export function onFileDrop(cb) {
   }
 }
 
-function driveCall(action, operation) {
+function driveCall(action, operation, logDetail = true) {
   return Promise.resolve(operation).catch((cause) => {
     const notice = driveErrorNotice(cause, action)
-    warn('drive', 'provider operation failed', { action, category: notice.category, error: errorText(cause) })
+    warn('drive', 'provider operation failed', { action, category: notice.category, ...(logDetail ? { error: errorText(cause) } : {}) })
     dispatchDriveNotice(notice)
     const friendly = new Error(notice.message)
     friendly.name = 'DriveOperationError'
@@ -70,6 +70,7 @@ export function listAccounts() {
     throw err
   })
 }
+export function forgetLoginPassword(userId) { return appBridge('ForgetLoginPassword')(userId) }
 export function login(provider, config) {
   const started = performance.now()
   info('login', 'provider login RPC started', { provider, config_keys: configKeys(config), has_captcha_token: !!String(config?.captcha_token || '').trim() })
@@ -78,7 +79,7 @@ export function login(provider, config) {
     return result
   }).catch((err) => {
     const detail = errorText(err)
-    warn('login', 'provider login RPC failed', { provider, error: detail, duration_ms: Math.round(performance.now() - started) })
+    warn('login', 'provider login RPC failed', { provider, duration_ms: Math.round(performance.now() - started) })
     // These markers are continuation states consumed by LoginModal, not
     // terminal failures. Keep them intact so captcha/SMS flows can proceed.
     if (/captcha_required(?:\r?\n|_189)|pan139_sms_required|thunder_verification_required/i.test(detail)) throw err
@@ -86,7 +87,7 @@ export function login(provider, config) {
       dispatchDriveNotice(driveErrorNotice(err, '登录网盘'))
       throw err
     }
-    return driveCall('登录网盘', Promise.reject(err))
+    return driveCall('登录网盘', Promise.reject(err), false)
   })
 }
 export function SendPan139SMS(username) {
