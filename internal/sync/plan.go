@@ -9,6 +9,7 @@ import (
 	"mnemo-go/internal/drive"
 	"mnemo-go/internal/drive/driveutil"
 	"mnemo-go/internal/model"
+	"mnemo-go/internal/transfer/dlengine"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,7 @@ type Change struct {
 	Remote      *Entry                `json:"remote,omitempty"`
 }
 type Plan struct {
+	Policy        string   `json:"policy"`
 	SnapshotTotal int      `json:"snapshotTotal"`
 	Token         string   `json:"token"`
 	Changes       []Change `json:"changes"`
@@ -160,6 +162,31 @@ func resolveChange(c Change, policy string, caps drive.Capabilities) Resolution 
 	return res
 }
 
+func syncCapabilities(cfg Config) (drive.Capabilities, error) {
+	c, err := drive.BuildContext(cfg.UserID, cfg.DriveID, "")
+	if err != nil {
+		return drive.Capabilities{}, err
+	}
+	caps := drive.RegistryCaps(c.TokenFrom)
+	if provider, ok := drive.New(c.TokenFrom).(drive.AccountCapabilityProvider); ok {
+		for key, enabled := range provider.AccountCapabilities(c).Overrides {
+			switch key {
+			case "recycleBin":
+				caps.RecycleBin = enabled
+			case "permanentDelete":
+				caps.PermanentDelete = enabled
+			case "upload":
+				caps.Upload = enabled
+			case "download":
+				caps.Download = enabled
+			case "rename":
+				caps.Rename = enabled
+			}
+		}
+	}
+	return caps, nil
+}
+
 func (e *Engine) Preview(ctx context.Context, cfg Config) (*Plan, error) {
 	if cfg.Direction != "" && cfg.Direction != "two-way" && cfg.Direction != "push" && cfg.Direction != "pull" {
 		return nil, fmt.Errorf("sync: invalid direction %q", cfg.Direction)
@@ -182,20 +209,21 @@ func (e *Engine) Preview(ctx context.Context, cfg Config) (*Plan, error) {
 	scope := configScope(cfg)
 	validSnapshot := []Entry{}
 	for _, entry := range snapshot {
-		if entry.Scope == scope {
+		if entry.Scope == scope && entry.Paired {
 			validSnapshot = append(validSnapshot, entry)
 		}
 	}
 	snapshot = validSnapshot
 	sort.Slice(local, func(i, j int) bool { return local[i].RemoteName < local[j].RemoteName })
 	sort.Slice(remote, func(i, j int) bool { return remote[i].RemoteName < remote[j].RemoteName })
-	data, _ := json.Marshal(struct {
-		Config                  Config
-		Local, Remote, Snapshot []Entry
-	}{cfg, local, remote, snapshot})
-	sum := sha256.Sum256(data)
-	plan := &Plan{Token: hex.EncodeToString(sum[:]), Changes: planChanges(cfg, local, remote, snapshot), SnapshotTotal: len(snapshot)}
-	caps := drive.RegistryCaps(drive.ProviderOf(cfg.UserID, cfg.DriveID, ""))
+	plan := &Plan{Policy: cfg.ConflictPolicy, Changes: planChanges(cfg, local, remote, snapshot), SnapshotTotal: len(snapshot)}
+	if plan.Policy == "" {
+		plan.Policy = "keep-both"
+	}
+	caps, err := syncCapabilities(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if err := hashRenameCandidates(ctx, plan.Changes, caps); err != nil {
 		return nil, err
 	}
@@ -224,6 +252,16 @@ func (e *Engine) Preview(ctx context.Context, cfg Config) (*Plan, error) {
 	if deletes > 0 && !e.guardDelete(cfg.ID, deletes, len(snapshot)) {
 		plan.Blocked = "删除数量超过快照的 50%，请检查两端目录"
 	}
+	data, err := json.Marshal(struct {
+		Config                  Config
+		Local, Remote, Snapshot []Entry
+		Actions                 []Change
+	}{cfg, local, remote, snapshot, plan.Changes})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	plan.Token = hex.EncodeToString(sum[:])
 	return plan, nil
 }
 
@@ -375,7 +413,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, cfg Config, token string, choi
 		for i := range remote {
 			remote[i].Scope = configScope(cfg)
 			if l, ok := expectedLocal[remote[i].RemoteName]; ok {
-				if l.Size != remote[i].Size || (l.RemoteID != "" && l.RemoteID != remote[i].RemoteID) || (l.Hash != "" && !strings.EqualFold(l.Hash, remote[i].Hash)) {
+				if l.Size != remote[i].Size || l.RemoteID != remote[i].RemoteID || (l.Hash != "" && !strings.EqualFold(l.Hash, remote[i].Hash)) {
 					return fmt.Errorf("无法核对网盘文件: %s", remote[i].RemoteName)
 				}
 				delete(expectedLocal, remote[i].RemoteName)
@@ -419,7 +457,11 @@ func (e *Engine) uploadPlanned(ctx context.Context, cfg Config, entry *Entry, ex
 	if err := checkPlannedRemote(ctx, cfg, entry.RemoteName, expectedRemote); err != nil {
 		return err
 	}
-	ui := &model.UploadingUI{UploadID: entry.LocalPath, Info: model.UploadInfo{LocalFilePath: entry.LocalPath, ParentFileID: parent, DriveID: cfg.DriveID, Name: filepath.Base(entry.RemoteName), Size: entry.Size, ConflictPolicy: driveutil.ConflictPolicyOverwrite}}
+	policy := driveutil.ConflictPolicyOverwrite
+	if expectedRemote == nil {
+		policy = driveutil.ConflictPolicyRefuse
+	}
+	ui := &model.UploadingUI{UploadID: entry.LocalPath, Info: model.UploadInfo{LocalFilePath: entry.LocalPath, ParentFileID: parent, DriveID: cfg.DriveID, Name: filepath.Base(entry.RemoteName), Size: entry.Size, ConflictPolicy: policy}}
 	if err := handler(ctx, ui); err != nil {
 		return err
 	}
@@ -549,6 +591,9 @@ func (e *Engine) downloadEntry(ctx context.Context, cfg Config, entry Entry, nam
 	}
 	if err := checkPlannedRemote(ctx, cfg, entry.RemoteName, &entry); err != nil {
 		return err
+	}
+	if expected == nil {
+		return dlengine.MoveDownloadFile(path, target)
 	}
 	return os.Rename(path, target)
 }

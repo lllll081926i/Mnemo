@@ -17,6 +17,28 @@ import (
 	"mnemo-go/internal/transfer/dlengine"
 )
 
+type syncEngineState struct {
+	firstTick time.Time
+	started   map[string]time.Time
+}
+
+func (a *App) nextSyncTime(cfg sync.Config) int64 {
+	a.syncRunMu.Lock()
+	defer a.syncRunMu.Unlock()
+	if !cfg.Enabled || cfg.IntervalMin <= 0 || a.scheduler == nil {
+		return 0
+	}
+	now := time.Now()
+	next := a.scheduler.firstTick
+	if start := a.scheduler.started[cfg.ID]; !start.IsZero() {
+		next = start.Add(time.Duration(cfg.IntervalMin) * time.Minute)
+	}
+	if next.Before(now) {
+		next = a.scheduler.firstTick.Add((now.Sub(a.scheduler.firstTick)/time.Minute + 1) * time.Minute)
+	}
+	return next.Unix()
+}
+
 type activeSyncRun struct {
 	cancel    context.CancelFunc
 	startedAt int64
@@ -219,6 +241,7 @@ func (a *App) ListSyncConfigs() ([]sync.Config, error) {
 		if list[i].IntervalMin <= 0 {
 			list[i].Enabled = false
 		}
+		list[i].NextRun = a.nextSyncTime(list[i])
 	}
 	return list, nil
 }
@@ -232,6 +255,7 @@ func (a *App) SaveSyncConfig(cfg sync.Config) error {
 	if err != nil {
 		return err
 	}
+	cfg.NextRun = 0
 	if cfg.IntervalMin <= 0 {
 		cfg.Enabled = false
 		cfg.IntervalMin = 0
@@ -295,8 +319,33 @@ func (a *App) StartSyncScheduler() string {
 		return "应用正在退出，无法启动同步调度"
 	}
 	stop := make(chan struct{})
+	schedule := &syncEngineState{firstTick: time.Now().Add(time.Minute), started: make(map[string]time.Time)}
+	a.syncRunMu.Lock()
+	a.scheduler = schedule
+	a.syncRunMu.Unlock()
 	eng := a.newSyncEngine(st, false)
-	eng.StartScheduler(stop, st.ListSyncConfigs, func(ctx context.Context, cfg sync.Config) error {
+	eng.StartScheduler(stop, func() ([]sync.Config, error) {
+		jobs, err := st.ListSyncConfigs()
+		if err != nil {
+			return nil, err
+		}
+		enabled := map[string]bool{}
+		for _, cfg := range jobs {
+			enabled[cfg.ID] = cfg.Enabled && cfg.IntervalMin > 0
+		}
+		a.syncRunMu.Lock()
+		for id := range schedule.started {
+			if !enabled[id] {
+				delete(schedule.started, id)
+			}
+		}
+		a.syncRunMu.Unlock()
+		return jobs, nil
+	}, func(ctx context.Context, cfg sync.Config) error {
+		a.syncRunMu.Lock()
+		schedule.started[cfg.ID] = time.Now()
+		a.syncRunMu.Unlock()
+		a.emit("sync:scheduled", map[string]any{"id": cfg.ID, "nextRun": a.nextSyncTime(cfg)})
 		return a.executeSync(ctx, cfg, eng, "scheduler")
 	})
 	previous := a.schedStop

@@ -46,7 +46,6 @@ func TestSyncProtectsUnpairedFilesAndExposesConflictDeletes(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, c := range plan.Changes {
-				t.Log("首次", c.Path, c.Action)
 				if c.Action != "upload" {
 					t.Fatal(c)
 				}
@@ -67,6 +66,12 @@ func TestSyncProtectsUnpairedFilesAndExposesConflictDeletes(t *testing.T) {
 			if direction == "push" {
 				if len(plan.Changes) != 0 {
 					t.Fatalf("网盘独有文件进入同步计划: %+v", plan.Changes)
+				}
+				if err := eng.Run(ctx, cfg); err != nil {
+					t.Fatal(err)
+				}
+				if data, err := os.ReadFile(filepath.Join(remote, "only-remote.txt")); err != nil || string(data) != "only remote" {
+					t.Fatal("网盘独有文件丢失", err)
 				}
 			} else {
 				if len(plan.Changes) != 1 || plan.Changes[0].Resolutions["local"].Action != "delete-remote" || plan.Changes[0].Resolutions["keep-both"].Action != "download" {

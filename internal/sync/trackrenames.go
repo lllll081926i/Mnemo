@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"mnemo-go/internal/drive"
+	"mnemo-go/internal/transfer/dlengine"
 )
 
 // collapseTrackedRenames pairs unambiguous same-directory delete + create actions
@@ -140,7 +141,7 @@ func (e *Engine) renameLocalEntry(cfg Config, c Change) error {
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return err
 	}
-	return os.Rename(srcPath, dstPath)
+	return dlengine.MoveDownloadFile(srcPath, dstPath)
 }
 
 func (e *Engine) renameRemoteEntry(ctx context.Context, cfg Config, c Change) error {
@@ -150,7 +151,12 @@ func (e *Engine) renameRemoteEntry(ctx context.Context, cfg Config, c Change) er
 	if err := checkPlannedRemote(ctx, cfg, c.Path, nil); err != nil {
 		return err
 	}
-	return drive.RenameContext(ctx, cfg.UserID, cfg.DriveID, c.Remote.RemoteID, path.Base(c.Path))
+	result, err := drive.RenameWithResult(ctx, cfg.UserID, cfg.DriveID, c.Remote.RemoteID, path.Base(c.Path))
+	if err != nil {
+		return err
+	}
+	c.Local.RemoteID = result.FileID
+	return nil
 }
 
 // 只有另一侧存在同目录、同大小且校验算法已知的候选时才读取本地文件。

@@ -106,14 +106,14 @@ describe('同步任务操作状态', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finishReentry = resolve }))
     wrapper = mount({ render: () => h(KeepAlive, () => visible.value ? h(SyncView) : null) })
     await flushPromises()
-    expect(callbacks.size).toBe(3)
+    expect(callbacks.size).toBe(4)
     expect(api.ListRunningSyncIDs).toHaveBeenCalledTimes(1)
     visible.value = false
     await nextTick()
     expect(callbacks.size).toBe(0)
     visible.value = true
     await nextTick()
-    expect(callbacks.size).toBe(3)
+    expect(callbacks.size).toBe(4)
     expect(api.ListSyncConfigs).toHaveBeenCalledTimes(2)
     const view = wrapper.getComponent(SyncView).vm
     callbacks.get('sync:state')({ id: 'ended', running: false })
@@ -213,8 +213,40 @@ describe('同步任务操作状态', () => {
     expect(wrapper.text()).toContain('还没有同步任务')
   })
 
+  it('零间隔只打开设置，不点亮自动开关', async () => {
+    api.ListSyncConfigs.mockResolvedValue([{ id: 'manual', enabled: true, intervalMin: 0 }])
+    api.ListRunningSyncIDs.mockResolvedValue([])
+    wrapper = mount(SyncView)
+    await flushPromises()
+    const button = wrapper.get('.sync-task-actions button[role="switch"]')
+    expect(button.attributes('aria-checked')).toBe('false')
+    await button.trigger('click')
+    expect(api.SaveSyncConfig).not.toHaveBeenCalled()
+    expect(wrapper.vm.showEdit).toBe(true)
+  })
+
+  it('冲突删除按预览策略二次确认，策略变化后取消原确认', async () => {
+    const job = { id: 'sync', user_id: 'account', name: '测试', conflictPolicy: 'remote' }
+    api.ListSyncConfigs.mockResolvedValue([job])
+    api.ListRunningSyncIDs.mockResolvedValue([])
+    api.PreviewSync.mockResolvedValue({ token: 't', policy: 'local', snapshotTotal: 3, changes: [
+      { path: 'c.txt', action: 'conflict', remote: { size: 5 }, resolutions: { local: { action: 'delete-remote' }, remote: { action: 'download' } } }
+    ] })
+    wrapper = mount(SyncView, { global: { stubs: { Teleport: true } } })
+    await flushPromises()
+    await wrapper.vm.showPreview(job)
+    await wrapper.vm.executePreview()
+    expect(wrapper.vm.confirmDialog.message).toContain('网盘 1 项')
+    expect(api.RunSyncPlan).not.toHaveBeenCalled()
+    wrapper.vm.chooseConflict('c.txt', 'remote')
+    await wrapper.vm.confirmDialog.onOk()
+    expect(api.RunSyncPlan).not.toHaveBeenCalled()
+    await wrapper.vm.executePreview()
+    expect(api.RunSyncPlan).toHaveBeenCalledWith('sync', 't', { 'c.txt': 'remote' })
+  })
+
   it('启停设置保存期间不伪装为正在同步', async () => {
-    const job = { id: 'job', name: '任务', user_id: 'user', drive_id: 'drive', enabled: true, local_dir: 'D:/data', remote_dir: 'root' }
+    const job = { id: 'job', name: '任务', user_id: 'user', drive_id: 'drive', enabled: true, intervalMin: 5, local_dir: 'D:/data', remote_dir: 'root' }
     api.ListSyncConfigs.mockResolvedValue([job])
     api.ListRunningSyncIDs.mockResolvedValue([])
     let finishSave
@@ -222,7 +254,7 @@ describe('同步任务操作状态', () => {
     wrapper = mount(SyncView, { props: { accounts: [{ user_id: 'user', drive_id: 'drive' }] }, global: { stubs: { UiIcon: true } } })
     await flushPromises()
 
-    const saving = wrapper.vm.toggle(job)
+    const saving = wrapper.vm.toggle(wrapper.vm.jobs[0])
     await flushPromises()
     expect(wrapper.vm.running.has(job.id)).toBe(false)
     expect(wrapper.get('.sync-task-actions button[role="switch"]').attributes('disabled')).toBeDefined()

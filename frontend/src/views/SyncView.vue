@@ -27,7 +27,7 @@ const previewPhase = ref('idle')
 const previewBusy = computed(() => previewPhase.value !== 'idle')
 const previewError = ref('')
 let previewRequest = 0
-const riskSummary = computed(() => summarizeSync(preview.value?.changes, conflictChoices.value, previewJob.value?.conflictPolicy))
+const riskSummary = computed(() => summarizeSync(preview.value?.changes, conflictChoices.value, preview.value?.policy || previewJob.value?.conflictPolicy))
 const blocked = computed(() => preview.value?.blocked || riskSummary.value.blocked ||
   (riskSummary.value.deletes * 2 > preview.value?.snapshotTotal ? '删除数量超过快照的一半，请检查目录和冲突策略' : ''))
 function chooseConflict(path, strategy) { conflictChoices.value[path] = strategy }
@@ -270,6 +270,7 @@ async function toggle(job) {
   try {
     await SaveSyncConfig(next)
     job.enabled = next.enabled
+    if (next.enabled) await refresh()
   } catch (e) { emit('toast', String(e), 'error') }
   finally {
     const pending = new Set(toggling.value); pending.delete(job.id); toggling.value = pending
@@ -349,6 +350,10 @@ function activateView() {
   const updates = new Map()
   runningSnapshot = updates
   offs.push(onEvent('sync:progress', queueProgress))
+  offs.push(onEvent('sync:scheduled', ({ id, nextRun }) => {
+    const job = jobs.value.find(item => item.id === id)
+    if (job) job.nextRun = nextRun
+  }))
   offs.push(onEvent('account:changed', refresh))
   offs.push(onEvent('sync:state', (ev) => {
     if (!viewActive || !ev?.id) return
@@ -396,7 +401,7 @@ onBeforeUnmount(deactivateView)
   <div class="syncpage">
     <Modal v-if="previewJob" title="同步预览" width="760px" @close="closePreview">
       <p>{{ previewJob.name }}<template v-if="preview"> · {{ preview.changes?.length || 0 }} 项变化</template></p>
-      <p class="hint">本地：{{ previewJob.local_dir }} → 网盘：{{ previewJob.remote_name || previewJob.remote_dir }}</p>
+      <p class="hint">本地：{{ previewJob.local_dir }} {{ dirArrow[previewJob.direction] || '⇄' }} 网盘：{{ previewJob.remote_name || previewJob.remote_dir }}</p>
       <p v-if="previewPhase === 'loading'" role="status">正在比较本地与网盘文件…</p>
       <p v-if="previewPhase === 'running'" role="status">正在执行同步计划…</p>
       <p v-if="previewError" role="alert">{{ previewError }}</p>
@@ -405,7 +410,7 @@ onBeforeUnmount(deactivateView)
         <p v-if="riskSummary.deletes" role="alert">本次同步包含删除操作。网盘或本地删除可能无法恢复，请确认。</p><p v-else class="hint">按当前选择执行时不会删除文件。</p>
         <p v-if="blocked" role="alert">{{ blocked }}</p>
       </template>
-      <SyncPreviewChanges v-if="preview" :key="preview.token" :changes="preview.changes" :choices="conflictChoices" :policy="previewJob.conflictPolicy" :busy="previewBusy" @choose="chooseConflict" />
+      <SyncPreviewChanges v-if="preview" :key="preview.token" :changes="preview.changes" :choices="conflictChoices" :policy="preview.policy || previewJob.conflictPolicy" :busy="previewBusy" @choose="chooseConflict" />
       <p class="hint">执行前会重新比对文件状态。为保障数据安全，若单次删除文件超过 50% 将自动终止同步。</p>
       <template #actions><button class="btn" :aria-disabled="previewBusy" @click="showPreview(previewJob)">{{ previewError ? '重试预览' : '刷新' }}</button><button class="btn primary" :disabled="previewBusy || !preview || !!blocked" @click="executePreview">执行</button></template>
     </Modal>
@@ -450,6 +455,7 @@ onBeforeUnmount(deactivateView)
           </div>
           <div class="sync-task-meta">
             <span>{{ job.enabled ? `每 ${job.intervalMin} 分钟自动同步` : job.intervalMin > 0 ? '自动同步已暂停' : '手动触发' }}</span>
+            <span v-if="job.enabled && job.nextRun">· 预计下次 {{ new Date(job.nextRun * 1000).toLocaleString() }}</span>
             <span>· 冲突：{{ job.conflictPolicy === 'remote' ? '云端优先' : job.conflictPolicy === 'local' ? '本地优先' : '保留双方副本' }}</span>
             <span v-if="job.deletePropagation">· 同步删除已启用</span>
             <span v-if="runStates[job.id]?.updatedAt">· 上次：{{ new Date(runStates[job.id].updatedAt * 1000).toLocaleString() }}</span>
@@ -458,7 +464,7 @@ onBeforeUnmount(deactivateView)
           <TaskIssue v-if="!running.has(job.id)" :issue="runStates[job.id]?.issue" action="同步文件" :user-id="job.user_id" write-operation />
         </div>
         <div class="sync-task-actions">
-          <button type="button" class="switch" role="switch" :aria-label="'自动同步：' + job.name" :aria-checked="!!job.enabled" :class="{ on: job.enabled }" :disabled="running.has(job.id) || toggling.has(job.id)" :title="toggling.has(job.id) ? '正在保存…' : job.enabled ? '停用自动同步' : '启用自动同步'" @click="toggle(job)"></button>
+          <button type="button" class="switch" role="switch" :aria-label="'自动同步：' + job.name" :aria-checked="!!job.enabled" :class="{ on: job.enabled }" :disabled="running.has(job.id) || toggling.has(job.id)" :title="toggling.has(job.id) ? '正在保存…' : job.enabled ? '停用自动同步' : job.intervalMin > 0 ? '启用自动同步' : '设置自动同步'" @click="toggle(job)"></button>
           <button class="btn-circle" :disabled="toggling.has(job.id) || (!running.has(job.id) && !accountOf(job))" :title="running.has(job.id) ? '停止同步' : '预览同步'" @click="running.has(job.id) ? cancel(job) : showPreview(job)">
             <UiIcon :name="running.has(job.id) ? 'close' : 'play'" :size="14" />
           </button>

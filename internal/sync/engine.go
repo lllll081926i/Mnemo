@@ -19,6 +19,7 @@ import (
 
 // Config describes one sync job.
 type Config struct {
+	NextRun           int64  `json:"nextRun,omitempty"`
 	ConflictPolicy    string `json:"conflictPolicy,omitempty"`
 	ID                string `json:"id"`
 	Name              string `json:"name"`
@@ -107,17 +108,7 @@ func (e *Engine) log(jobID, event, detail string) {
 // Run executes one sync job.
 func (e *Engine) Run(ctx context.Context, cfg Config) error {
 	e.log(cfg.ID, "start", fmt.Sprintf("direction=%s", cfg.Direction))
-	var err error
-	switch cfg.Direction {
-	case "push":
-		err = e.ExecutePlan(ctx, cfg, "", nil)
-	case "pull":
-		err = e.ExecutePlan(ctx, cfg, "", nil)
-	case "", "two-way":
-		err = e.ExecutePlan(ctx, cfg, "", nil)
-	default:
-		err = fmt.Errorf("sync: invalid direction %q", cfg.Direction)
-	}
+	err := e.ExecutePlan(ctx, cfg, "", nil)
 	if err != nil {
 		e.log(cfg.ID, "error", err.Error())
 		return err
@@ -200,6 +191,9 @@ func scanLocalFiles(root string) ([]Entry, error) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("sync directory contains symbolic link: %s", path)
 		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("同步目录包含特殊文件: %s", path)
+		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return fmt.Errorf("resolve local relative path %s: %w", path, err)
@@ -280,89 +274,6 @@ func safeLocalPath(root, remoteName string) (string, error) {
 	return target, nil
 }
 
-// push uploads newer local files to the drive, preserving nested directory
-// structure on the remote side.
-func (e *Engine) push(ctx context.Context, cfg Config) error {
-	remoteFiles, err := remoteTree(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	remoteByName := map[string]Entry{}
-	for _, r := range remoteFiles {
-		remoteByName[r.RemoteName] = r
-	}
-
-	local, err := scanLocalFiles(cfg.LocalDir)
-	if err != nil {
-		return err
-	}
-
-	// find local files missing or newer than remote
-	needUpload := []Entry{}
-	for _, l := range local {
-		r, found := remoteByName[l.RemoteName]
-		if !found {
-			needUpload = append(needUpload, l)
-			continue
-		}
-		// upload if local is newer (ModTime) or size differs
-		if l.ModTime > r.ModTime || l.Size != r.Size {
-			needUpload = append(needUpload, l)
-		}
-	}
-
-	total := len(needUpload)
-	for i, l := range needUpload {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		if err := e.uploadFile(ctx, cfg, l); err != nil {
-			return err
-		}
-		if e.onProgress != nil {
-			e.onProgress(cfg.ID, i+1, total)
-		}
-	}
-
-	// delete propagation: files in the snapshot but absent locally now →
-	// remove them from the remote side.
-	if cfg.DeletePropagation && e.snapshots != nil {
-		snap, snapErr := e.snapshots.LoadSyncSnapshot(cfg.ID)
-		if snapErr != nil {
-			return fmt.Errorf("load sync snapshot: %w", snapErr)
-		}
-		localByName := map[string]Entry{}
-		for _, l := range local {
-			localByName[l.RemoteName] = l
-		}
-		var toDelete []Entry
-		for _, s := range snap {
-			if _, exists := localByName[s.RemoteName]; !exists {
-				toDelete = append(toDelete, s)
-			}
-		}
-		if len(toDelete) > 0 {
-			if ok := e.guardDelete(cfg.ID, len(toDelete), len(snap)); !ok {
-				return fmt.Errorf("remote deletion paused by safety threshold: %d of %d files", len(toDelete), len(snap))
-			} else {
-				if err := e.propagateRemoteDeletes(ctx, cfg, toDelete); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	// persist the new snapshot of local files for next run's delete detection
-	if e.snapshots != nil {
-		if err := e.snapshots.SaveSyncSnapshot(cfg.ID, local); err != nil {
-			return fmt.Errorf("save sync snapshot: %w", err)
-		}
-	}
-	return nil
-}
-
 // ensureRemoteDir walks the slash-relative path components and creates each
 // directory level on the remote drive as needed, returning the leaf FileID.
 func ensureRemoteDir(ctx context.Context, cfg Config, relDir string) (string, error) {
@@ -382,10 +293,13 @@ func ensureRemoteDir(ctx context.Context, cfg Config, relDir string) (string, er
 		}
 		found := ""
 		for _, f := range existing {
-			if f.IsDir && f.Name == part {
-				found = f.FileID
-				break
+			if f.Name != part {
+				continue
 			}
+			if found != "" || !f.IsDir || f.FileID == "" {
+				return "", fmt.Errorf("无法确认目标目录: %s", part)
+			}
+			found = f.FileID
 		}
 		if found != "" {
 			parentID = found
@@ -394,6 +308,9 @@ func ensureRemoteDir(ctx context.Context, cfg Config, relDir string) (string, er
 		res, err := drive.MkdirContext(ctx, cfg.UserID, cfg.DriveID, parentID, part)
 		if err != nil {
 			return "", err
+		}
+		if res == nil {
+			return "", fmt.Errorf("未收到网盘目录回执: %s", part)
 		}
 		if res.Error != "" {
 			return "", &driveError{op: "Mkdir", msg: res.Error}
@@ -412,129 +329,6 @@ type driveError struct {
 }
 
 func (e *driveError) Error() string { return e.op + ": " + e.msg }
-
-func (e *Engine) uploadFile(ctx context.Context, cfg Config, entry Entry) error {
-	// resolve/create remote parent directory so nested paths are preserved
-	relDir := filepath.Dir(entry.RemoteName)
-	parentID, err := ensureRemoteDir(ctx, cfg, relDir)
-	if err != nil {
-		return err
-	}
-	ui := &model.UploadingUI{
-		UploadID: entry.LocalPath,
-		Info: model.UploadInfo{
-			LocalFilePath: entry.LocalPath,
-			ParentFileID:  parentID,
-			DriveID:       cfg.DriveID,
-			Name:          filepath.Base(entry.LocalPath),
-			Size:          entry.Size,
-		},
-	}
-	handler, err := drive.QueueUploadHandlerContext(ctx, cfg.UserID, cfg.DriveID)
-	if err != nil {
-		return err
-	}
-	return handler(ctx, ui)
-}
-
-// pull downloads remote files missing or changed locally, recursing into
-// remote subdirectories and preserving relative path structure locally.
-func (e *Engine) pull(ctx context.Context, cfg Config) error {
-	remoteFiles, err := remoteTree(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	remoteByName := map[string]Entry{}
-	for _, r := range remoteFiles {
-		remoteByName[r.RemoteName] = r
-	}
-	total := len(remoteFiles)
-	var failures []error
-	for i, f := range remoteFiles {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		// preserve relative path structure locally
-		localPath, pathErr := safeLocalPath(cfg.LocalDir, f.RemoteName)
-		if pathErr != nil {
-			failures = append(failures, fmt.Errorf("reject remote file %q: %w", f.RemoteName, pathErr))
-			continue
-		}
-		localModTime, localSize := int64(0), int64(-1)
-		if info, statErr := os.Stat(localPath); statErr == nil {
-			localModTime = info.ModTime().Unix()
-			localSize = info.Size()
-		}
-		// only download if remote is newer or size differs
-		if f.ModTime <= localModTime && f.Size == localSize {
-			continue
-		}
-		u, err := drive.GetDownloadURLContext(ctx, cfg.UserID, cfg.DriveID, f.RemoteID, 14400)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("resolve download URL for %s: %w", f.RemoteName, err))
-			continue
-		}
-		// ensure local parent directory exists
-		if mkErr := os.MkdirAll(filepath.Dir(localPath), 0o755); mkErr != nil {
-			failures = append(failures, fmt.Errorf("create local directory for %s: %w", f.RemoteName, mkErr))
-			continue
-		}
-		if err := e.downloadTo(ctx, u, localPath); err != nil {
-			failures = append(failures, fmt.Errorf("download %s: %w", f.RemoteName, err))
-			continue
-		}
-		if e.onProgress != nil {
-			e.onProgress(cfg.ID, i+1, total)
-		}
-	}
-	// A partial or unsafe pull must not propagate deletions or advance the
-	// snapshot. Doing either would turn a download/path failure into data loss.
-	if len(failures) > 0 {
-		return errors.Join(failures...)
-	}
-
-	// delete propagation: files in the snapshot but absent on the remote now →
-	// remove them locally.
-	if cfg.DeletePropagation && e.snapshots != nil {
-		snap, snapErr := e.snapshots.LoadSyncSnapshot(cfg.ID)
-		if snapErr != nil {
-			return fmt.Errorf("load sync snapshot: %w", snapErr)
-		}
-		var toDelete []Entry
-		for _, s := range snap {
-			if _, exists := remoteByName[s.RemoteName]; !exists {
-				toDelete = append(toDelete, s)
-			}
-		}
-		if len(toDelete) > 0 {
-			if ok := e.guardDelete(cfg.ID, len(toDelete), len(snap)); !ok {
-				return fmt.Errorf("local deletion paused by safety threshold: %d of %d files", len(toDelete), len(snap))
-			} else {
-				if err := e.propagateLocalDeletes(cfg, toDelete); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	// persist the new snapshot of remote files for next run's delete detection
-	if e.snapshots != nil {
-		if err := e.snapshots.SaveSyncSnapshot(cfg.ID, remoteFiles); err != nil {
-			return fmt.Errorf("save sync snapshot: %w", err)
-		}
-	}
-	return nil
-}
-
-// twoWay is a conservative mirror: upload new local, download missing remote.
-func (e *Engine) twoWay(ctx context.Context, cfg Config) error {
-	if err := e.push(ctx, cfg); err != nil {
-		return err
-	}
-	return e.pull(ctx, cfg)
-}
 
 // downloadTo streams a download url to a local file via the segmented engine.
 // It accepts the caller's context so downloads can be cancelled reliably.
@@ -607,7 +401,10 @@ func (e *Engine) propagateRemoteDeletes(ctx context.Context, cfg Config, toDelet
 	}
 	var removed []string
 	var err error
-	caps := drive.RegistryCaps(drive.ProviderOf(cfg.UserID, cfg.DriveID, ""))
+	caps, err := syncCapabilities(cfg)
+	if err != nil {
+		return err
+	}
 	if caps.RecycleBin {
 		removed, err = drive.TrashBatchContext(ctx, cfg.UserID, cfg.DriveID, ids)
 	} else {

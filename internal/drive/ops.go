@@ -696,20 +696,28 @@ func MkdirContext(ctx context.Context, userID, driveID, parentID, name string) (
 }
 
 // RenameContext renames a single file with caller-supplied context cancellation.
-func RenameContext(ctx context.Context, userID, driveID, fileID, newName string) (err error) {
+func RenameContext(ctx context.Context, userID, driveID, fileID, newName string) error {
+	_, err := RenameWithResult(ctx, userID, driveID, fileID, newName)
+	return err
+}
+
+func RenameWithResult(ctx context.Context, userID, driveID, fileID, newName string) (result *RenameResult, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	d, c, err := driverAndCtx(userID, driveID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { err = withTokenPersist(err, c) }()
-	_, err = d.Rename(ctx, c, fileID, newName)
-	return err
+	result, err = d.Rename(ctx, c, fileID, newName)
+	if err == nil && (result == nil || strings.TrimSpace(result.FileID) == "") {
+		return nil, errors.New("未取得重命名后的文件 ID，请核对网盘")
+	}
+	return result, err
 }
 
 // RenameBatch renames files one-to-one with names.
