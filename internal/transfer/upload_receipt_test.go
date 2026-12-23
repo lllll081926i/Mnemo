@@ -60,7 +60,7 @@ func TestMissingTargetIDRequiresReview(t *testing.T) {
 }
 
 func TestUploadParentFollowsNameAndRejectsAmbiguity(t *testing.T) {
-	queue, _, _ := newReceiptQueue(t)
+	queue, source, _ := newReceiptQueue(t)
 	const account = "webdav:folders"
 	previous := downloadTestDriver
 	t.Cleanup(func() { downloadTestDriver = previous })
@@ -77,6 +77,26 @@ func TestUploadParentFollowsNameAndRejectsAmbiguity(t *testing.T) {
 	downloadTestDriver.files["top"] = []model.File{old, current}
 	if parent, err := resolve(); err != nil || parent != "id2" {
 		t.Fatalf("改名后解析 %q %v", parent, err)
+	}
+	queue.handlerResolver = func(string, string) (func(context.Context, *model.UploadingUI) error, error) {
+		return func(_ context.Context, job *model.UploadingUI) error {
+			if job.Info.ParentFileID != "id2" || job.Info.BaseParentID != "top" {
+				t.Errorf("恢复上传仍沿用旧目录：%+v", job.Info)
+			}
+			job.Upload.FileID = "confirmed-file"
+			return job.BeginUploadAttempt()
+		}, nil
+	}
+	job := &model.UploadingUI{UploadID: "resume", UserID: account, Info: model.UploadInfo{
+		LocalFilePath: source, DriveID: account, ParentFileID: "id1", ParentResolved: true, BaseParentID: "top", Path: "A/file.txt", Size: 14,
+	}, Upload: model.UploadState{IsStop: true}}
+	queue.update(job)
+	if err := queue.Resume(job.UploadID); err != nil {
+		t.Fatal(err)
+	}
+	queue.workers.Wait()
+	if !queue.List()[0].Upload.IsCompleted {
+		t.Fatalf("目录改名后未能恢复：%+v", queue.List())
 	}
 	old.Name = "A"
 	downloadTestDriver.files["top"] = []model.File{old, current}

@@ -20,8 +20,9 @@ type UploadInfo struct {
 	ConflictPolicy string `json:"conflictPolicy,omitempty"`
 	// CleanupLocalFile marks an application-owned temporary source that may be
 	// removed only after the remote upload has completed successfully.
-	CleanupLocalFile bool `json:"cleanupLocalFile,omitempty"`
-	ParentResolved   bool `json:"parentResolved,omitempty"`
+	CleanupLocalFile bool   `json:"cleanupLocalFile,omitempty"`
+	ParentResolved   bool   `json:"parentResolved,omitempty"`
+	BaseParentID     string `json:"baseParentId,omitempty"` // 保留目录上传的起点，恢复时按相对路径重新核对。
 }
 
 // UploadState is the mutable progress/status of an upload job.

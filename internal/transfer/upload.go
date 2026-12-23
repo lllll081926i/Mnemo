@@ -594,8 +594,8 @@ func (q *UploadQueue) ensureRemoteParent(ctx context.Context, userID, driveID, b
 			if err != nil {
 				return "", fmt.Errorf("创建远端目录 %q 失败: %w", segment, err)
 			}
-			if result == nil || result.FileID == "" {
-				return "", fmt.Errorf("创建远端目录 %q 未返回目录 id", segment)
+			if result == nil || strings.TrimSpace(result.FileID) == "" || result.FileID == current || result.Error != "" {
+				return "", fmt.Errorf("创建远端目录 %q 未确认有效目录 ID", segment)
 			}
 			return result.FileID, nil
 		}()
@@ -675,6 +675,9 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 	worker.Info.Path = relative
 	worker.Info.Name = uploadLeaf(relative)
 	parentID := strings.TrimSpace(worker.Info.ParentFileID)
+	if worker.Info.BaseParentID != "" {
+		parentID = worker.Info.BaseParentID
+	}
 	if strings.Contains(relative, "/") {
 		q.reportRunStage(id, generation, "preparing", 0)
 	}
@@ -685,7 +688,11 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 		}
 	}
 	var parentErr error
-	if !worker.Info.ParentResolved {
+	// 旧任务没有记录起点，避免从解析后的目标再建一层相同目录。
+	if !worker.Info.ParentResolved || worker.Info.BaseParentID != "" {
+		if strings.Contains(relative, "/") {
+			worker.Info.BaseParentID = parentID
+		}
 		parentID, parentErr = q.ensureRemoteParent(ctx, userID, driveID, parentID, relative)
 	}
 	if parentErr != nil {
@@ -709,6 +716,7 @@ func (q *UploadQueue) runUpload(userID, driveID, id string, generation uint64, c
 	q.mutateRunJob(id, generation, func(j *model.UploadingUI) {
 		j.Info.Path = worker.Info.Path
 		j.Info.Name = worker.Info.Name
+		j.Info.BaseParentID = worker.Info.BaseParentID
 		j.Info.ParentFileID = worker.Info.ParentFileID
 		j.Info.ParentResolved = true
 		j.Upload.Stage = "uploading"
