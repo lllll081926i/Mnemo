@@ -1917,6 +1917,10 @@ async function run(fn, okMsg, opts = {}) {
     }
     return true
   } catch (e) {
+    if (opts.removeIds?.length && uid.value === snapUid && did.value === snapDid && mode.value === snapMode && dirId.value === snapDir) {
+      await invalidateDirCache(snapUid, snapDid, snapMode, snapDir, opts.extraModes)
+      void refresh()
+    }
     emit('toast', String(e), 'error')
     return false
   } finally {
@@ -2043,6 +2047,25 @@ function onMenuSelect(action) {
   const ids = list.map((f) => f.file_id)
   menu.value = null
   switch (action) {
+    case 'tree-delete': {
+      const user = uid.value, drive = did.value, parent = treeParents.value[file.file_id]
+      askConfirm('将彻底删除文件夹「' + file.name + '」及其中全部内容。此操作不可撤销。确定删除？', async () => {
+        if (user !== uid.value || drive !== did.value || file.file_id === rootKey.value) return
+        const ok = await run(() => remove(user, drive, ids), '已彻底删除文件夹', { removeIds: ids })
+        if (!ok || user !== uid.value || drive !== did.value) return
+        if (parent) {
+          if (tree.value[parent]) tree.value[parent] = tree.value[parent].filter(item => item.file_id !== file.file_id)
+          await invalidateDirCache(user, drive, 'list', parent)
+        }
+        if (user !== uid.value || drive !== did.value) return
+        delete tree.value[file.file_id]
+        if (mode.value === 'list' && (dirId.value === file.file_id || pathStack.value.some(item => item.id === file.file_id))) {
+          if (!parent || parent === rootKey.value) goHome()
+          else selectTreeNode(parent, treeNames.value[parent])
+        }
+      }, { danger: true, title: '彻底删除文件夹', okText: '彻底删除' })
+      break
+    }
     case 'treeopen': selectTreeNode(file.file_id, file.name); break
     case 'treerefresh': {
       delete tree.value[file.file_id]
@@ -2409,6 +2432,7 @@ function onTreeCtx(e, node) {
     { sep: true },
     !isRoot && caps.value.rename && { icon: 'pencil', label: '重命名', action: 'rename' },
     !isRoot && caps.value.recycleBin && { icon: 'trash', label: '移入回收站', danger: true, action: 'trash' },
+    !isRoot && !caps.value.recycleBin && caps.value.permanentDelete && mode.value === 'list' && { icon: 'trash', label: '彻底删除文件夹', danger: true, action: 'tree-delete' },
     { icon: 'info', label: '属性', action: 'detail' },
   ].filter(Boolean)
   menu.value = { x: e.clientX, y: e.clientY, file, files: [file], items }

@@ -153,6 +153,9 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 		return nil
 	}
 	prev := via[len(via)-1]
+	if prev.Method == http.MethodDelete && (strings.TrimSuffix(prev.URL.Path, "/") != strings.TrimSuffix(req.URL.Path, "/") || req.URL.RawQuery != "" || req.URL.User != nil) {
+		return errors.New("webdav: DELETE 重定向目标已变化，未继续删除")
+	}
 	if !sameOriginOrUpgrade(c.base, req.URL) {
 		return errors.New("webdav: 服务器重定向到外部地址，已拒绝以保护凭据")
 	}
@@ -1262,9 +1265,46 @@ func (c *Client) Mkcol(ctx context.Context, href string) error {
 	return nil
 }
 
-// Delete removes a resource.
+// Delete 对目录只提交一次整体删除。拒绝后不得改为逐项删除子文件。
 func (c *Client) Delete(ctx context.Context, href string) error {
-	req, err := c.newReq(ctx, "DELETE", href, nil, nil)
+	if strings.TrimSpace(href) != href {
+		return errors.New("webdav: DELETE 目标路径含首尾空格，无法安全确认")
+	}
+	target, err := c.resolve(href)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return err
+	}
+	base := strings.TrimRight(c.endpointPath(), "/")
+	if strings.TrimRight(u.Path, "/") == base || !strings.HasPrefix(u.Path, base+"/") {
+		return errors.New("webdav: DELETE 拒绝删除挂载根目录")
+	}
+	dir := strings.HasSuffix(u.Path, "/")
+	if !dir {
+		entry, e := c.Stat(ctx, href)
+		var status *davStatusError
+		if errors.As(e, &status) && (status.Status == 404 || status.Status == 405) {
+			// 部分服务对不带斜杠的目录不做重定向。
+			entry, e = c.Stat(ctx, ensureTrailingSlash(href))
+			if e == nil && !entry.IsDir {
+				return errors.New("webdav: DELETE 目录类型未确认")
+			}
+		}
+		if e != nil {
+			return e
+		}
+		if strings.TrimRight(entry.Path, "/") != strings.TrimRight(strings.TrimPrefix(u.Path, base), "/") {
+			return errors.New("webdav: DELETE 目标身份不一致，未删除")
+		}
+		dir = entry.IsDir || strings.HasSuffix(entry.Path, "/")
+	}
+	if dir {
+		href = ensureTrailingSlash(href)
+	}
+	req, err := c.newReq(ctx, http.MethodDelete, href, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -1273,8 +1313,50 @@ func (c *Client) Delete(ctx context.Context, href string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != 404 {
-		return fmt.Errorf("webdav: DELETE %d", resp.StatusCode)
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusOK:
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if readErr != nil {
+			return readErr
+		}
+		if looksLikeHTML(resp.Header.Get("Content-Type"), body) {
+			return errors.New("webdav: DELETE 返回网页，删除结果未确认")
+		}
+		return nil
+	case http.StatusMultiStatus:
+		return deleteMultiStatus(resp.Body)
+	case http.StatusAccepted:
+		return errors.New("webdav: DELETE 202 服务器已受理，删除结果未确认")
+	case http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusConflict, http.StatusLocked:
+		if dir {
+			if strings.EqualFold(c.base.Hostname(), "dav.jianguoyun.com") && strings.Count(strings.Trim(u.Path, "/"), "/") == 1 && strings.HasPrefix(u.Path, "/dav/") && resp.StatusCode != http.StatusLocked {
+				return fmt.Errorf("webdav: DELETE %d 坚果云拒绝删除顶层同步文件夹，请到坚果云网页端管理", resp.StatusCode)
+			}
+			return fmt.Errorf("webdav: DELETE %d 服务器拒绝删除整个文件夹", resp.StatusCode)
+		}
+	}
+	return fmt.Errorf("webdav: DELETE %d", resp.StatusCode)
+}
+
+func deleteMultiStatus(body io.Reader) error {
+	var result struct {
+		XMLName   xml.Name `xml:"multistatus"`
+		Responses []struct {
+			Href   string `xml:"href"`
+			Status string `xml:"status"`
+		} `xml:"response"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, (2<<20)+1))
+	if err != nil || len(raw) > 2<<20 || xml.Unmarshal(raw, &result) != nil || len(result.Responses) == 0 {
+		return errors.New("webdav: DELETE 207 删除结果未确认，请刷新核对")
+	}
+	for _, item := range result.Responses {
+		fields := strings.Fields(item.Status)
+		if strings.TrimSpace(item.Href) == "" || len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/") || (fields[1] != "200" && fields[1] != "204") {
+			return errors.New("webdav: DELETE 207 部分项目可能未删除，请刷新核对权限和文件锁")
+		}
 	}
 	return nil
 }

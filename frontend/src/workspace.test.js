@@ -2,6 +2,12 @@ import { describe, it, expect } from 'vitest'
 import { parseShareText, cleanBackupPrefs, recordAccountHealth, accountHealth, directoryCacheKey, driveErrorNotice, syncAccountAuthState } from './workspace'
 
 describe('工作区辅助逻辑', () => {
+  it('WebDAV 删除失败区分顶层、锁定和部分删除，不回显服务端正文', () => {
+    expect(driveErrorNotice('webdav: DELETE 403 坚果云拒绝删除顶层同步文件夹').message).toContain('网页端')
+    expect(driveErrorNotice('webdav: DELETE 423').message).toContain('锁定')
+    expect(driveErrorNotice('webdav: DELETE 207 private').message).toContain('部分')
+    expect(driveErrorNotice('webdav: DELETE 207 private').message).not.toContain('private')
+  })
   it('主题和分栏偏好可以备份，无效风格不进入备份', () => {
     expect(cleanBackupPrefs({ themeStyle: 'mono', viewMode: 'columns' })).toMatchObject({ themeStyle: 'mono', viewMode: 'columns' })
     expect(cleanBackupPrefs({ themeStyle: 'external', viewMode: 'invalid' })).not.toHaveProperty('themeStyle')

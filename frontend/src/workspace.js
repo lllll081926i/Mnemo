@@ -79,6 +79,13 @@ function rawErrorText(error) {
 export function driveErrorNotice(error, action = '网盘操作') {
   const text = rawErrorText(error)
   const normalized = text.toLowerCase()
+  if (/webdav: DELETE/i.test(text)) {
+    if (text.includes('坚果云拒绝删除顶层同步文件夹')) return { category: 'permission', type: 'warn', message: '坚果云拒绝删除顶层同步文件夹，请在坚果云网页端管理。未逐项删除文件。' }
+    if (/DELETE 207/i.test(text)) return { category: 'response', type: 'warn', message: '文件夹可能只删除了部分内容，请刷新核对，并检查子项权限和文件锁。' }
+    if (/DELETE 423/i.test(text)) return { category: 'permission', type: 'warn', message: '文件夹或子项被锁定，请关闭占用文件的程序后再试。' }
+    if (text.includes('服务器拒绝删除整个文件夹')) return { category: 'permission', type: 'warn', message: '服务器拒绝删除整个文件夹，请检查目录权限或到网盘官网管理。未逐项删除文件。' }
+    if (/未确认|未删除|拒绝删除挂载|重定向目标|无法安全确认/.test(text)) return { category: 'response', type: 'warn', message: '无法确认删除结果或目标路径，请刷新核对。' }
+  }
   const retry = text.match(/(?:上次检查受到限流|上次检查失败)，当前处于请求冷却期，请在 [\d: -]+ 后重试|最近一次检查已完成，请在 [\d:]+ 后重试/)
   if (retry) return { category: 'cooldown', type: 'info', message: retry[0] }
   if (/授权服务.*不可用|deleted_client|invalid_client/.test(normalized)) {
