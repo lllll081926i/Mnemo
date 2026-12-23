@@ -21,7 +21,7 @@ func (d *Driver) ListVersions(ctx context.Context, c drive.Context, id string) (
 	seen := map[string]bool{}
 	var result []drive.FileVersion
 	for next != "" {
-		if seen[next] {
+		if seen[next] || len(seen) >= 200 {
 			return nil, errors.New("OneDrive 版本列表分页重复")
 		}
 		seen[next] = true
@@ -35,6 +35,9 @@ func (d *Driver) ListVersions(ctx context.Context, c drive.Context, id string) (
 		}
 		if err := cl.getJSON(ctx, next, &page); err != nil {
 			return nil, err
+		}
+		if page.Value == nil {
+			return nil, errors.New("OneDrive 未返回版本列表")
 		}
 		for _, item := range page.Value {
 			if item.Size == nil || item.ID == "" {

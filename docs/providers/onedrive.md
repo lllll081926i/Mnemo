@@ -152,7 +152,7 @@ Graph 的 `fileStorageContainer` 回收站列表只面向 SharePoint Embedded，
 
 ## 12. 版本历史（revisions）
 
-❌ 完全缺失。旧版有 apiOneDriveListVersions / apiOneDriveRestoreVersion。
+通过 Graph 列出服务允许查看的版本。选择旧版本可另存到本地新文件。租户保留期和当前读取权限会影响结果。文件页使用 delta 游标提示网盘变化，用户自行决定何时刷新。
 
 ---
 
@@ -165,5 +165,5 @@ Graph 的 `fileStorageContainer` 回收站列表只面向 SharePoint Embedded，
 5. ✅ **搜索分页已实现**（`graph.go:238-261` 跟随 nextLink）
 6. ✅ 上传冲突策略已覆盖 overwrite/refuse/rename/skip，并校验上传响应的文件 ID
 7. 🟡 搜索无缩略图；关键词的 OData 单引号和 URL 路径转义已修复
-8. 🟡 版本历史完全缺失
+8. ✅ 支持查看和另存历史版本，不执行云端回滚。
 9. ✅ **OAuth 默认凭据与 client_secret**（`auth.go`）：沿用旧版/rclone，登录与刷新均使用同一组凭据；登录会显示账号选择。

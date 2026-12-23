@@ -9,6 +9,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"mnemo-go/internal/drive"
+	"mnemo-go/internal/transfer/dlengine"
 )
 
 func (a *App) ListFileVersions(userID, driveID, fileID string) ([]drive.FileVersion, error) {
@@ -51,7 +52,7 @@ func saveVersionToNewFile(target string, write func(io.Writer) error) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Link(f.Name(), target); os.IsExist(err) {
+	if err = dlengine.MoveDownloadFile(f.Name(), target); errors.Is(err, os.ErrExist) {
 		return errors.New("文件已存在，请换一个文件名")
 	}
 	return err

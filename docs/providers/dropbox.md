@@ -84,7 +84,7 @@ SetHashes(["dropbox"], nil)
 | Mkdir | ✅ | `dropbox.go:187-206` /files/create_folder_v2 autorename:true | 🟡 旧版 autorename:false |
 | Rename | ✅ | `dropbox.go:209-219` move_v2 | 🟡 多一次 Detail 调用 |
 | Move | ✅ | `dropbox.go` move_v2 + `allow_shared_folder` | 无 |
-| Copy | ✅ | `dropbox.go` copy_v2 + `allow_shared_folder` | 无 |
+| Copy | ✅ | `copy_v2` 可能自动改名，按返回的副本 ID、名称和完整路径核对目标。界面按源 ID 更新剪贴板 | 无 |
 | 路径解析 | ⚠️ | `dropbox.go:438-450` resolveCommandPath 简单处理 | 🟡 旧版从 description 提取 dropbox_path: |
 
 ---
@@ -137,12 +137,12 @@ SetHashes(["dropbox"], nil)
 
 ---
 
-## 12. 缺失功能
+## 12. 历史版本和缩略图
 
 | 功能 | 状态 | 说明 |
 |------|:----:|------|
-| 版本历史 revisions | ❌ | 旧版有 list_revisions / restore |
-| 缩略图 thumbnail | ❌ | 旧版有 get_thumbnail_v2，新版 mapItem Thumbnail 始终空 |
+| 历史版本 | ✅ | 按文件 ID 查询最多 100 个修订，按修订号另存旧版。回收站恢复单独操作 |
+| 缩略图 | ✅ | 每批最多 25 张，仅请求可见项，失败时保留文件图标 |
 
 ---
 
@@ -158,4 +158,4 @@ SetHashes(["dropbox"], nil)
 8. 🟡 搜索无过滤器、file_status
 9. 🟡 分享 list settings_error 无友好提示
 10. ✅ move/copy 已支持 shared folder 参数
-11. 🟡 版本历史、缩略图仍未迁移（按当前范围保留为已知边界）
+11. 使用目录游标检查账号变化。只提示刷新，不根据单条事件执行删除。

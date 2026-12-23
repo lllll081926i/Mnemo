@@ -42,6 +42,9 @@ func (d *Driver) ListVersions(ctx context.Context, c drive.Context, id string) (
 			}
 			result = append(result, drive.FileVersion{ID: *v.VersionId, Modified: v.LastModified.Unix(), Current: aws.ToBool(v.IsLatest), Deleted: true})
 		}
+		if aws.ToBool(page.IsTruncated) && aws.ToString(page.NextKeyMarker) == "" {
+			return nil, errors.New("S3 版本分页缺少对象键")
+		}
 		if !aws.ToBool(page.IsTruncated) || aws.ToString(page.NextKeyMarker) != key {
 			break
 		}

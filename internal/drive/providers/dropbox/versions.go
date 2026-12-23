@@ -20,20 +20,31 @@ func (d *Driver) ListVersions(ctx context.Context, c drive.Context, id string) (
 	if err != nil {
 		return nil, err
 	}
-	var list dropboxRevisions
+	var list struct {
+		IsDeleted bool `json:"is_deleted"`
+		Entries   []struct {
+			ID             string
+			Rev            string
+			Size           *int64
+			ServerModified string `json:"server_modified"`
+		}
+	}
 	if err := cl.rpc(ctx, "/files/list_revisions", map[string]any{"path": id, "mode": "id", "limit": 100}, &list); err != nil {
 		return nil, err
 	}
+	if list.Entries == nil {
+		return nil, errors.New("Dropbox 未返回版本列表")
+	}
 	var result []drive.FileVersion
 	for i, m := range list.Entries {
-		if m.ID != id || m.Rev == "" {
+		if m.ID != id || m.Rev == "" || m.Size == nil {
 			return nil, errors.New("Dropbox 修订记录不属于该文件或缺少修订号")
 		}
 		t, err := time.Parse(time.RFC3339, m.ServerModified)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, drive.FileVersion{ID: m.Rev, Size: m.Size, Modified: t.Unix(), Current: i == 0 && !list.IsDeleted})
+		result = append(result, drive.FileVersion{ID: m.Rev, Size: *m.Size, Modified: t.Unix(), Current: i == 0 && !list.IsDeleted})
 	}
 	return result, nil
 }

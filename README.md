@@ -94,7 +94,11 @@ Windows 需要 WebView2 Runtime（Windows 10/11 通常已提供）。Linux 运�
 
 WebDAV 提供坚果云、InfiniCLOUD、Nextcloud、ownCloud、Seafile、OpenList / AList、群晖、Koofr、Yandex Disk 与 pCloud 等连接模板，也可以填写自定义地址。S3 支持 AWS S3 与兼容对象存储。
 
-Google Drive 优先使用 OpenList 网页授权和在线刷新，支持浏览、上传下载、云端收藏及回收站。公共 OAuth 应用目前存在配置故障，可显式配置可信自建 OpenList 服务；真实账号尚待验收，详见 [接入说明](docs/providers/gdrive.md)。
+OneDrive、Dropbox 和支持版本管理的 S3 存储可从文件菜单查看历史版本。选择旧版本后可另存到本地新文件。OneDrive 和 Dropbox 还会提示目录可能已过期。
+
+PikPak 支持名称前缀搜索。移动云盘共享群只允许浏览和下载。123 云盘的单文件复制需要同账号的开放平台令牌和有效开发者权益。Nextcloud 的搜索、回收站与公开只读分享按实例探测结果启用。
+
+Google Drive 优先使用 OpenList 网页授权和在线刷新，支持浏览、上传下载、普通文件复制、原生文档导出、云端收藏及回收站。公共 OAuth 应用目前存在配置故障，可显式配置可信自建 OpenList 服务；真实账号尚待验收，详见 [接入说明](docs/providers/gdrive.md)。
 
 迅雷网盘支持密码和短信验证码登录、浏览、下载、视频预览、文件操作、云离线、分享及回收站。上传支持 GCID 秒传和 S3 兼容整包/分片上传；真实账号与套餐限制仍需验收，详见 `docs/providers/thunder.md`。
 

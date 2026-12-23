@@ -6,6 +6,8 @@ import {app} from '../models';
 import {drive} from '../models';
 import {sync} from '../models';
 
+export function AccountRecordCounts(arg1:string):Promise<store.AccountRecordCounts>;
+
 export function AddFavorite(arg1:string,arg2:string,arg3:store.Favorite):Promise<void>;
 
 export function ApplyUpdate(arg1:string):Promise<void>;
@@ -17,6 +19,8 @@ export function CachedPreviewImageURL(arg1:string,arg2:string,arg3:model.File):P
 export function CancelDownload(arg1:string):Promise<void>;
 
 export function CancelMigrate(arg1:string):Promise<void>;
+
+export function CancelProviderLogin(arg1:string):Promise<void>;
 
 export function CancelSearch(arg1:string):Promise<void>;
 
@@ -46,7 +50,11 @@ export function ClearUploads():Promise<void>;
 
 export function ClosePikPakCaptcha():Promise<void>;
 
+export function CloudRevision(arg1:string,arg2:string):Promise<number>;
+
 export function CopyFiles(arg1:string,arg2:string,arg3:Array<string>,arg4:string):Promise<Array<string>>;
+
+export function CopyFilesWithReceipt(arg1:string,arg2:string,arg3:Array<string>,arg4:string):Promise<Array<drive.CopyReceipt>>;
 
 export function CreateShare(arg1:string,arg2:string,arg3:drive.ShareParams):Promise<model.ShareItem>;
 
@@ -72,11 +80,15 @@ export function DownloadUpdate(arg1:string):Promise<string>;
 
 export function ExportDiagnostics():Promise<string>;
 
+export function ExportFile(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
+
 export function ExportLogs():Promise<string>;
 
 export function ExportPreferences(arg1:string):Promise<string>;
 
 export function FavoriteFiles(arg1:string,arg2:string,arg3:boolean,arg4:Array<string>):Promise<Array<string>>;
+
+export function FileThumbnails(arg1:string,arg2:string,arg3:Record<string, string>):Promise<Record<string, string>>;
 
 export function ForceQuit():Promise<void>;
 
@@ -115,6 +127,8 @@ export function ListDirPage(arg1:string,arg2:string,arg3:string,arg4:string):Pro
 export function ListDownloads():Promise<Array<model.DownloadTask>>;
 
 export function ListFavorites(arg1:string,arg2:string):Promise<Array<store.Favorite>>;
+
+export function ListFileVersions(arg1:string,arg2:string,arg3:string):Promise<Array<drive.FileVersion>>;
 
 export function ListLocalTags(arg1:string,arg2:string):Promise<Array<store.LocalTag>>;
 
@@ -186,7 +200,7 @@ export function PreviewSync(arg1:string):Promise<sync.Plan>;
 
 export function PreviewURL(arg1:string,arg2:string,arg3:string):Promise<string>;
 
-export function PrioritizeDownload(arg1:string):Promise<void>;
+export function PrioritizeDownload(arg1:string):Promise<number>;
 
 export function ProviderLogin(arg1:string,arg2:Record<string, string>):Promise<model.Account>;
 
@@ -245,6 +259,8 @@ export function SaveCloudTextFileWithEncoding(arg1:string,arg2:string,arg3:strin
 export function SaveDirectoryCache(arg1:string,arg2:Array<model.File>):Promise<void>;
 
 export function SaveDirectoryCachePage(arg1:string,arg2:Array<model.File>,arg3:string):Promise<void>;
+
+export function SaveFileVersion(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<string>;
 
 export function SaveImportedShare(arg1:string,arg2:string,arg3:drive.ShareImportSession,arg4:Array<string>,arg5:string):Promise<Array<string>>;
 

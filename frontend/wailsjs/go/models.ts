@@ -289,6 +289,9 @@ export namespace drive {
 	
 	export class Capabilities {
 	    provider: string;
+	    changeNotice: boolean;
+	    versions: boolean;
+	    export: boolean;
 	    mountedStorage: boolean;
 	    download: boolean;
 	    cloudVideoPreview: boolean;
@@ -339,6 +342,9 @@ export namespace drive {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.provider = source["provider"];
+	        this.changeNotice = source["changeNotice"];
+	        this.versions = source["versions"];
+	        this.export = source["export"];
 	        this.mountedStorage = source["mountedStorage"];
 	        this.download = source["download"];
 	        this.cloudVideoPreview = source["cloudVideoPreview"];
@@ -381,6 +387,22 @@ export namespace drive {
 	        this.provideHashes = source["provideHashes"];
 	        this.rapidUploadHashes = source["rapidUploadHashes"];
 	        this.uploadConflictPolicies = source["uploadConflictPolicies"];
+	    }
+	}
+	export class CopyReceipt {
+	    sourceId: string;
+	    targetId?: string;
+	    name?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new CopyReceipt(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sourceId = source["sourceId"];
+	        this.targetId = source["targetId"];
+	        this.name = source["name"];
 	    }
 	}
 	export class DirPage {
@@ -429,6 +451,26 @@ export namespace drive {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.isDir = source["isDir"];
+	    }
+	}
+	export class FileVersion {
+	    id: string;
+	    modified: number;
+	    size: number;
+	    deleted: boolean;
+	    current: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new FileVersion(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.modified = source["modified"];
+	        this.size = source["size"];
+	        this.deleted = source["deleted"];
+	        this.current = source["current"];
 	    }
 	}
 	export class LoginMethodSpec {
@@ -830,6 +872,9 @@ export namespace model {
 	    forcePathStyle?: boolean;
 	    sessionToken?: string;
 	    allowPrivateNetwork?: boolean;
+	    davSearch?: boolean;
+	    davTrash?: boolean;
+	    davPublicShare?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ConnConfig(source);
@@ -849,6 +894,9 @@ export namespace model {
 	        this.forcePathStyle = source["forcePathStyle"];
 	        this.sessionToken = source["sessionToken"];
 	        this.allowPrivateNetwork = source["allowPrivateNetwork"];
+	        this.davSearch = source["davSearch"];
+	        this.davTrash = source["davTrash"];
+	        this.davPublicShare = source["davPublicShare"];
 	    }
 	}
 	export class TokenInfo {
@@ -1268,6 +1316,9 @@ export namespace model {
 	    path?: string;
 	    ext: string;
 	    mime_type: string;
+	    copy_blocked?: boolean;
+	    copy_single_only?: boolean;
+	    export_formats?: string[];
 	    mime_extension: string;
 	    category: string;
 	    icon: string;
@@ -1309,6 +1360,9 @@ export namespace model {
 	        this.path = source["path"];
 	        this.ext = source["ext"];
 	        this.mime_type = source["mime_type"];
+	        this.copy_blocked = source["copy_blocked"];
+	        this.copy_single_only = source["copy_single_only"];
+	        this.export_formats = source["export_formats"];
 	        this.mime_extension = source["mime_extension"];
 	        this.category = source["category"];
 	        this.icon = source["icon"];
@@ -1764,6 +1818,7 @@ export namespace model {
 	    conflictPolicy?: string;
 	    cleanupLocalFile?: boolean;
 	    parentResolved?: boolean;
+	    baseParentId?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new UploadInfo(source);
@@ -1786,6 +1841,7 @@ export namespace model {
 	        this.conflictPolicy = source["conflictPolicy"];
 	        this.cleanupLocalFile = source["cleanupLocalFile"];
 	        this.parentResolved = source["parentResolved"];
+	        this.baseParentId = source["baseParentId"];
 	    }
 	}
 	export class UploadState {
@@ -1987,6 +2043,22 @@ export namespace model {
 
 export namespace store {
 	
+	export class AccountRecordCounts {
+	    deletions: number;
+	    finished: number;
+	    pending: number;
+
+	    static createFrom(source: any = {}) {
+	        return new AccountRecordCounts(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deletions = source["deletions"];
+	        this.finished = source["finished"];
+	        this.pending = source["pending"];
+	    }
+	}
 	export class CachedSearchResult {
 	    partial: boolean;
 	    userId: string;
@@ -2180,7 +2252,22 @@ export namespace sync {
 	        this.isDir = source["isDir"];
 	    }
 	}
+	export class Resolution {
+	    action: string;
+	    blocked?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new Resolution(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.action = source["action"];
+	        this.blocked = source["blocked"];
+	    }
+	}
 	export class Change {
+	    resolutions?: Record<string, Resolution>;
 	    path: string;
 	    fromPath?: string;
 	    action: string;
@@ -2193,6 +2280,7 @@ export namespace sync {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.resolutions = this.convertValues(source["resolutions"], Resolution, true);
 	        this.path = source["path"];
 	        this.fromPath = source["fromPath"];
 	        this.action = source["action"];
@@ -2219,6 +2307,7 @@ export namespace sync {
 		}
 	}
 	export class Config {
+	    nextRun?: number;
 	    conflictPolicy?: string;
 	    id: string;
 	    name: string;
@@ -2238,6 +2327,7 @@ export namespace sync {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.nextRun = source["nextRun"];
 	        this.conflictPolicy = source["conflictPolicy"];
 	        this.id = source["id"];
 	        this.name = source["name"];
@@ -2254,6 +2344,7 @@ export namespace sync {
 	}
 	
 	export class Plan {
+	    policy: string;
 	    snapshotTotal: number;
 	    token: string;
 	    changes: Change[];
@@ -2265,6 +2356,7 @@ export namespace sync {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.policy = source["policy"];
 	        this.snapshotTotal = source["snapshotTotal"];
 	        this.token = source["token"];
 	        this.changes = this.convertValues(source["changes"], Change);
