@@ -17,15 +17,22 @@ func init() {
 		ID:   providerID,
 		Meta: drive.GetMeta(providerID),
 		Caps: drive.NewCapabilities(providerID, map[string]bool{
-			"search":          true,
-			"createShare":     false,
-			"copy":            false,
-			"recycleBin":      true,
-			"permanentDelete": true,
-			"trashView":       true,
-			"trashRestore":    true,
+			"search":              true,
+			"createShare":         true,
+			"shareHistory":        true,
+			"shareExpiration":     true,
+			"sharePassword":       true,
+			"combinedShare":       true,
+			"manageCreatedShares": true,
+			"cancelCreatedShares": true,
+			"copy":                false,
+			"recycleBin":          true,
+			"permanentDelete":     true,
+			"trashView":           true,
+			"trashRestore":        true,
 		}, func(c *drive.Capabilities) {
 			c.TrashWebURL = "https://www.ilanzou.com/"
+			c.SetShareExpirationOptions(0, 1, 7, 30)
 			c.SetHashes([]string{"md5"}, []string{"md5"})
 		}),
 		Login: drive.LoginConfig{Notice: "账号和密码发送至蓝奏优享；凭据用于建立平台会话。", Fields: []drive.LoginField{

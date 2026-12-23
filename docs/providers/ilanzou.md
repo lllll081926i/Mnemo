@@ -11,7 +11,8 @@
 ```
 recycleBin, trashView, trashRestore, permanentDelete: true
 search: true
-createShare, copy: false
+createShare: true
+copy: false
 ```
 
 ---
@@ -94,6 +95,8 @@ createShare, copy: false
 回收站支持 `/proved/record/recycle/list` 分页查看和 `/proved/file/resume` 按文件／文件夹 ID 还原，列表采用 `file:`／`folder:` 前缀避免同号冲突；实现见 `trash.go`。路径与参数来自官网当前网页脚本 `chunk.RecycleBin.1787036885556.a58765f0.js`，本地模拟测试已覆盖大整数 ID、分页、分类还原及失败响应，真实账号尚未验证。
 
 在线搜索使用全盘文件名查询。响应中的文件与文件夹使用不同的父目录字段。遇到同号冲突时停止查询，避免把错误的对象交给后续操作。
+
+分享接口可能只返回链接。创建后从云端分享列表核实对象、提取码、期限和分享 ID。取消前再次核对链接与 ID，取消后只有云端列表确认记录消失才清除本机历史。若平台延迟更新，请先到官网核对。
 
 ---
 
