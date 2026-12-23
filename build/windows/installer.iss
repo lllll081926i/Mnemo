@@ -8,7 +8,7 @@
 
 #define MyAppName "Mnemo"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.12"
+  #define MyAppVersion "0.4.13"
 #endif
 #define MyAppExeName "Mnemo.exe"
 

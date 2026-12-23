@@ -1,9 +1,9 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "Mnemo",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "info": {
-    "productVersion": "0.4.12"
+    "productVersion": "0.4.13"
   },
   "outputfilename": "Mnemo",
   "frontend:install": "npm ci --ignore-scripts",
