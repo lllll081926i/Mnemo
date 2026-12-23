@@ -144,7 +144,7 @@ export function trash(userId, driveId, ids) { return driveCall('移入回收站'
 export function remove(userId, driveId, ids) { return driveCall('删除文件', App.DeleteFiles(userId, driveId, ids)) }
 export function restore(userId, driveId, ids) { return driveCall('还原文件', App.RestoreFiles(userId, driveId, ids)) }
 export function move(userId, driveId, ids, toParent) { return driveCall('移动文件', App.MoveFiles(userId, driveId, ids, toParent)) }
-export function copy(userId, driveId, ids, toParent) { return driveCall('复制文件', App.CopyFiles(userId, driveId, ids, toParent)) }
+export function copy(userId, driveId, ids, toParent) { return driveCall('复制文件', App.CopyFilesWithReceipt(userId, driveId, ids, toParent)) }
 export function favorite(userId, driveId, fav, ids) { return driveCall(fav ? '添加收藏' : '取消收藏', App.FavoriteFiles(userId, driveId, fav, ids)) }
 export function ListFavorites(userId, driveId) { return driveCall('加载收藏', App.ListFavorites(userId, driveId)) }
 export function AddFavorite(userId, driveId, favoriteItem) { return driveCall('添加收藏', App.AddFavorite(userId, driveId, favoriteItem)) }

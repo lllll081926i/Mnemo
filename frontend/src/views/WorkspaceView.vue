@@ -5,7 +5,7 @@ import UiSelect from '../components/UiSelect.vue'
 import UiIcon from '../components/UiIcon.vue'
 import Modal from '../components/Modal.vue'
 import { accountName, providerMetaOf, providerIconUrl, formatBytes, onEvent } from '../api'
-import { transferFiles, transferProblem } from '../file-transfer'
+import { copyConfirmation, transferFiles, transferProblem } from '../file-transfer'
 import { compareDirectoryLists } from '../dir-compare'
 const props = defineProps({ account: Object, accounts: Array, providers: Array, dual: Boolean })
 const emit = defineEmits(['toast', 'go'])
@@ -184,7 +184,7 @@ async function confirmTransfer() {
     if (!result.queued) {
       await refreshAccounts(src, dst)
       if (result.completed.length !== src.files.length) throw new Error('部分项目未完成，请检查目录后重试')
-      emit('toast', moving ? '已移动到目标目录' : '已复制到目标目录', 'success')
+      emit('toast', moving ? '已移动到目标目录' : copyConfirmation(result.receipts), 'success')
     } else {
       emit('toast', moving ? '已提交跨盘移动，可在传输页查看进度' : '已提交跨盘复制，可在传输页查看进度', 'success')
     }

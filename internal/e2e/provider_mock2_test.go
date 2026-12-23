@@ -451,7 +451,7 @@ func TestDropboxRefreshMockPreservesExpiry(t *testing.T) {
 }
 
 func TestDropboxMoveCopyAllowSharedFolder(t *testing.T) {
-	seen := make(chan map[string]any, 2)
+	seen := make(chan map[string]any, 3)
 	MockAPI(t, "api.dropboxapi.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/2/files/move_v2" && r.URL.Path != "/2/files/copy_v2" {
 			w.WriteHeader(http.StatusNotFound)
@@ -481,7 +481,11 @@ func TestDropboxMoveCopyAllowSharedFolder(t *testing.T) {
 	if _, err := drive.CopyBatch(uid, did, refs, "/shared-target", ""); err != nil {
 		t.Fatalf("Dropbox copy: %v", err)
 	}
-	for i := 0; i < 2; i++ {
+	receipts, err := drive.CopyFilesWithReceipt(t.Context(), uid, did, []string{refs[0].ID}, "/shared-target")
+	if err != nil || len(receipts) != 1 || receipts[0] != (drive.CopyReceipt{SourceID: refs[0].ID, TargetID: "id:copy", Name: "movie (1).mp4"}) {
+		t.Fatalf("Dropbox 自动改名回执 = %+v，错误 %v", receipts, err)
+	}
+	for i := 0; i < 3; i++ {
 		select {
 		case body := <-seen:
 			if body["to_path"] != "/shared-target/movie.mp4" {

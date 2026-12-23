@@ -20,6 +20,13 @@ export function transferProblem(source, target, providers, moving = false) {
   return ''
 }
 
+export function copyConfirmation(receipts) {
+  const targets = receipts?.filter(receipt => receipt?.targetId) || []
+  if (!targets.length) return '已复制到目标目录'
+  const names = targets.slice(0, 2).map(item => `「${item.name || item.targetId}」`).join('、')
+  return targets.length > 2 ? `已复制 ${names} 等 ${targets.length} 项` : `已复制 ${names}`
+}
+
 export async function transferFiles(source, target, providers, moving = false) {
   const problem = transferProblem(source, target, providers, moving)
   if (problem) throw new Error(problem)
@@ -29,10 +36,17 @@ export async function transferFiles(source, target, providers, moving = false) {
   const ids = source.files.map(file => file.file_id)
   if (sameSpace(source, target)) {
     const completed = []
+    const receipts = []
     for (const id of ids) {
       try {
         const result = await (moving ? move : copy)(source.account.user_id, source.account.drive_id, [id], target.dirId)
-        if (!Array.isArray(result) || result.length !== 1) throw new Error('网盘未确认操作完成')
+        if (!Array.isArray(result) || result.length !== 1 || !result[0]) throw new Error('网盘未确认操作完成')
+        if (!moving && typeof result[0] !== 'object' && result[0] !== id) throw new Error('复制回执与请求不一致，请核对目标目录')
+        if (!moving && typeof result[0] === 'object') {
+          const receipt = result[0]
+          if (receipt?.sourceId !== id || (receipt.targetId && receipt.targetId === id)) throw new Error('复制回执与请求不一致，请核对目标目录')
+          receipts.push(receipt)
+        }
         completed.push(id)
       } catch (error) {
         const failure = error instanceof Error ? error : new Error(String(error))
@@ -40,7 +54,7 @@ export async function transferFiles(source, target, providers, moving = false) {
         throw failure
       }
     }
-    return { completed, queued: false }
+    return { completed, receipts, queued: false }
   }
   const job = await migrateFiles(source.account.user_id, source.account.drive_id, target.account.user_id, target.account.drive_id, target.dirId, ids, moving)
   return { queued: true, job, completed: [] }

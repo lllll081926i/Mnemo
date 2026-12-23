@@ -9,13 +9,24 @@ vi.mock('./api', () => ({
 }))
 
 import { copy, migrateFiles } from './api'
-import { transferFiles, transferProblem, uniqueFileSelection } from './file-transfer'
+import { copyConfirmation, transferFiles, transferProblem, uniqueFileSelection } from './file-transfer'
 import { fileClipboard, setFileClipboard, retainClipboardFiles, clipboardPasteSource, rememberClipboardCopy, clipboardMigrationEvent } from './file-clipboard'
 
 const account = { user_id: 'a', drive_id: 'disk' }
 const files = [{ file_id: 'folder', isDir: true }, { file_id: 'child', parent_file_id: 'folder', name: 'child' }]
 
 describe('文件操作', () => {
+  it('按源 ID 更新剪贴板，按真实副本名提示，拒绝错误归属的回执', async () => {
+    const source = { account, dirId: 'root', files: [{ file_id: 'one' }] }
+    const target = { account, dirId: 'other', path: [], mode: 'list' }
+    const receipt = { sourceId: 'one', targetId: 'two', name: '文件 (1).jpg' }
+    copy.mockResolvedValueOnce([receipt]).mockResolvedValueOnce([{ ...receipt, sourceId: 'wrong' }])
+    const result = await transferFiles(source, target, [])
+    expect(result.completed).toEqual(['one'])
+    expect(result.receipts).toEqual([receipt])
+    expect(copyConfirmation(result.receipts)).toContain('文件 (1).jpg')
+    await expect(transferFiles(source, target, [])).rejects.toThrow('回执与请求不一致')
+  })
   it('下载选择中排除已选文件夹的子项', () => {
     expect(uniqueFileSelection(files).map(file => file.file_id)).toEqual(['folder'])
   })

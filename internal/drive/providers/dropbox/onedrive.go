@@ -220,21 +220,29 @@ func (d *Driver) Move(ctx context.Context, c drive.Context, refs []drive.FileRef
 }
 
 func (d *Driver) Copy(ctx context.Context, c drive.Context, refs []drive.FileRef, toParentID, _ string) ([]string, error) {
-	cl, err := clientOf(c)
-	if err != nil {
-		return nil, err
-	}
 	var ok []string
 	var failed []error
 	for _, r := range refs {
-		if target, err := cl.Copy(ctx, r.ID, toParentID); err == nil {
-			drive.RememberFile(c.UserID, c.DriveID, mapItem(target, c, toParentID))
+		if _, err := d.CopyWithReceipt(ctx, c, r.ID, toParentID); err == nil {
 			ok = append(ok, r.ID)
 		} else {
 			failed = append(failed, fmt.Errorf("%s: %w", r.ID, err))
 		}
 	}
 	return ok, errors.Join(failed...)
+}
+
+func (d *Driver) CopyWithReceipt(ctx context.Context, c drive.Context, sourceID, parent string) (*drive.CopyReceipt, error) {
+	cl, err := clientOf(c)
+	if err != nil {
+		return nil, err
+	}
+	target, err := cl.Copy(ctx, sourceID, parent)
+	if err != nil {
+		return nil, err
+	}
+	drive.RememberFile(c.UserID, c.DriveID, mapItem(target, c, parent))
+	return &drive.CopyReceipt{SourceID: sourceID, TargetID: target.ID, Name: target.Name}, nil
 }
 
 func (d *Driver) CreateShare(ctx context.Context, c drive.Context, params drive.ShareParams) (*model.ShareItem, error) {
