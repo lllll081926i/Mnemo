@@ -49,6 +49,7 @@ func init() {
 		ID:   providerID,
 		Meta: drive.GetMeta(providerID),
 		Caps: drive.NewCapabilities(providerID, map[string]bool{
+			"versions":            true,
 			"search":              true,
 			"createShare":         true,
 			"shareExpiration":     true,
@@ -132,13 +133,17 @@ func expiredDropboxAccessToken(status int, body []byte) bool {
 
 // rpc posts a JSON body to an RPC endpoint and decodes the JSON response.
 func (c *client) rpc(ctx context.Context, endpoint string, body any, out any) error {
+	return c.rpcAt(ctx, apiHost, endpoint, body, out)
+}
+
+func (c *client) rpcAt(ctx context.Context, host, endpoint string, body any, out any) error {
 	refreshed := false
 	headers := map[string]string{
 		"Authorization": "Bearer " + c.token,
 		"Content-Type":  "application/json",
 	}
 	for attempt := 0; attempt < rpcRetryAttempts; attempt++ {
-		resp, err := c.http.Do(ctx, http.MethodPost, apiHost+endpoint, headers, netx.JSONBody(body))
+		resp, err := c.http.Do(ctx, http.MethodPost, host+endpoint, headers, netx.JSONBody(body))
 		if err != nil {
 			return fmt.Errorf("dropbox: %s request failed: %w", endpoint, err)
 		}
@@ -386,14 +391,49 @@ func (c *client) Move(ctx context.Context, from, targetParent string) error {
 	}, &resp)
 }
 
-// Copy copies entries into a target folder.
-func (c *client) Copy(ctx context.Context, from, targetParent string) error {
-	to := joinTarget(targetParent, from)
-	var resp struct{}
-	return c.rpc(ctx, "/files/copy_v2", map[string]any{
+// Copy 的源可以用 ID，目标必须是路径。保留服务端自动重命名后的真实身份。
+func (c *client) Copy(ctx context.Context, from, targetParent string) (*Metadata, error) {
+	name := from
+	if strings.HasPrefix(from, "id:") {
+		source, err := c.Detail(ctx, from)
+		if err != nil {
+			return nil, err
+		}
+		if source.ID != from || source.Name == "" {
+			return nil, errors.New("Dropbox 无法确认复制源的名称")
+		}
+		name = source.Name
+	}
+	if strings.HasPrefix(targetParent, "id:") {
+		parent, err := c.Detail(ctx, targetParent)
+		if err != nil {
+			return nil, err
+		}
+		if parent.ID != targetParent || parent.Tag != "folder" || parent.PathDisplay == "" {
+			return nil, errors.New("Dropbox 无法确认目标文件夹路径")
+		}
+		targetParent = parent.PathDisplay
+	}
+	to := joinTarget(targetParent, name)
+	var resp struct {
+		Metadata Metadata `json:"metadata"`
+	}
+	if err := c.rpc(ctx, "/files/copy_v2", map[string]any{
 		"from_path": from, "to_path": to, "autorename": true,
 		"allow_shared_folder": true,
-	}, &resp)
+	}, &resp); err != nil {
+		return nil, err
+	}
+	item := resp.Metadata
+	path := item.PathDisplay
+	if path == "" {
+		path = item.PathLower
+	}
+	if strings.TrimSpace(item.ID) == "" || item.ID == from || strings.TrimSpace(item.Name) == "" || (item.Tag != "file" && item.Tag != "folder") ||
+		!strings.EqualFold(path, joinTarget(targetParent, item.Name)) {
+		return nil, errors.New("Dropbox 复制结果缺少可确认的目标文件 ID、名称或路径，请核对目标目录后再操作")
+	}
+	return &item, nil
 }
 
 // sharedLinkMetadata is a create_shared_link response.
@@ -915,7 +955,7 @@ func joinTarget(targetParent, from string) string {
 }
 
 // mapItem converts a Dropbox entry to the unified file model.
-func mapItem(item *Metadata, driveID, parentID string) model.File {
+func mapItem(item *Metadata, c drive.Context, parentID string) model.File {
 	isDir := item.Tag == "folder"
 	path := item.PathDisplay
 	if path == "" {
@@ -925,7 +965,8 @@ func mapItem(item *Metadata, driveID, parentID string) model.File {
 	if parsed, err := time.Parse(time.RFC3339, item.ServerModified); err == nil {
 		timeUnix = parsed.Unix()
 	}
-	f := driveutil.NewFile(driveID, fileIDOf(item), parentID, item.Name, isDir, item.Size, timeUnix)
+	f := driveutil.NewFile(c.DriveID, fileIDOf(item), parentID, item.Name, isDir, item.Size, timeUnix)
+	f.Thumbnail = thumbnailSource(c, item)
 	f.Path = path
 	f.ContentHash = item.ContentHash
 	if item.ContentHash != "" {

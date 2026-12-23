@@ -35,7 +35,7 @@ func (d *Driver) List(ctx context.Context, c drive.Context, dirID string, _ *dri
 	if err != nil {
 		return nil, err
 	}
-	return mapItems(items, c.DriveID, dirID), nil
+	return mapItems(items, c, dirID), nil
 }
 
 func (d *Driver) ListPaged(ctx context.Context, c drive.Context, dirID, marker string, _ *drive.ListOptions) (*drive.DirPage, error) {
@@ -51,7 +51,7 @@ func (d *Driver) ListPaged(ctx context.Context, c drive.Context, dirID, marker s
 	if hasMore {
 		next = cursor
 	}
-	return &drive.DirPage{Items: mapItems(items, c.DriveID, dirID), NextMarker: next}, nil
+	return &drive.DirPage{Items: mapItems(items, c, dirID), NextMarker: next}, nil
 }
 
 func (d *Driver) Search(ctx context.Context, c drive.Context, keyword string) ([]model.File, error) {
@@ -65,7 +65,7 @@ func (d *Driver) Search(ctx context.Context, c drive.Context, keyword string) ([
 	}
 	out := make([]model.File, 0, len(items))
 	for i := range items {
-		out = append(out, mapItem(&items[i], c.DriveID, parentOf(items[i].PathDisplay)))
+		out = append(out, mapItem(&items[i], c, parentOf(items[i].PathDisplay)))
 	}
 	return out, nil
 }
@@ -86,7 +86,7 @@ func (d *Driver) GetFile(ctx context.Context, c drive.Context, fileID string) (*
 	if err != nil {
 		return nil, err
 	}
-	f := mapItem(m, c.DriveID, parentOf(m.PathDisplay))
+	f := mapItem(m, c, parentOf(m.PathDisplay))
 	return &f, nil
 }
 
@@ -227,7 +227,8 @@ func (d *Driver) Copy(ctx context.Context, c drive.Context, refs []drive.FileRef
 	var ok []string
 	var failed []error
 	for _, r := range refs {
-		if err := cl.Copy(ctx, r.ID, toParentID); err == nil {
+		if target, err := cl.Copy(ctx, r.ID, toParentID); err == nil {
+			drive.RememberFile(c.UserID, c.DriveID, mapItem(target, c, toParentID))
 			ok = append(ok, r.ID)
 		} else {
 			failed = append(failed, fmt.Errorf("%s: %w", r.ID, err))
@@ -336,10 +337,10 @@ func (d *Driver) UploadOneFile(ctx context.Context, c drive.Context, ui *model.U
 	return err
 }
 
-func mapItems(items []Metadata, driveID, parentID string) []model.File {
+func mapItems(items []Metadata, c drive.Context, parentID string) []model.File {
 	out := make([]model.File, 0, len(items))
 	for i := range items {
-		out = append(out, mapItem(&items[i], driveID, parentID))
+		out = append(out, mapItem(&items[i], c, parentID))
 	}
 	return out
 }

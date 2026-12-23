@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
+import FileThumbnail from './FileThumbnail.vue'
 
 const props = defineProps({ files: { type: Array, required: true }, selectedIndex: { type: Number, required: true } })
 const emit = defineEmits(['select'])
@@ -82,7 +83,7 @@ watch(() => props.selectedIndex, index => reveal(index), { flush: 'post' })
   <div ref="strip" class="pv-filmstrip" tabindex="0" role="listbox" aria-label="图片缩略图" aria-orientation="horizontal" :aria-activedescendant="activeId" @scroll.passive="updateViewport" @wheel.stop="onWheel" @keydown="onKey" @pointerdown.stop @dblclick.stop>
     <div class="pv-film-track" :style="{ width: `${width}px` }">
       <div v-for="(file, offset) in visible" :id="optionId(first + offset)" :key="file.file_id" class="pv-film-thumb" :class="{ 'is-focused': active === first + offset }" :style="{ left: `${(first + offset) * stride + padding}px` }" role="option" :aria-label="file.name" :aria-selected="selectedIndex === first + offset" :aria-posinset="first + offset + 1" :aria-setsize="files.length" :title="file.name" @click="choose(first + offset)">
-        <img v-if="file.thumbnail" :src="file.thumbnail" alt="" draggable="false" loading="lazy" />
+        <FileThumbnail v-if="file.thumbnail" :source="file.thumbnail" icon="image" :size="16" />
         <UiIcon v-else name="image" :size="16" />
       </div>
     </div>
@@ -95,5 +96,5 @@ watch(() => props.selectedIndex, index => reveal(index), { flush: 'post' })
 .pv-film-thumb:hover { transform:translateY(-2px); }
 .pv-film-thumb[aria-selected=true] { border-color:var(--pv-media-active); }
 .pv-filmstrip:focus-visible .pv-film-thumb.is-focused { outline:1px solid currentColor; outline-offset:2px; }
-.pv-film-thumb img { width:100%; height:100%; object-fit:cover; }
+.pv-film-thumb :deep(img) { width:100%; height:100%; object-fit:cover; }
 </style>

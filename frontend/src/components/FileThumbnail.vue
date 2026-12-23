@@ -1,3 +1,10 @@
+<script>
+import { createThumbnailLoader, thumbnailPrefix } from '../thumbnail-batch'
+import { FileThumbnails } from '../../wailsjs/go/app/App'
+
+const loadThumbnail = createThumbnailLoader(FileThumbnails)
+</script>
+
 <script setup>
 import { computed, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
@@ -6,13 +13,28 @@ const props = defineProps({ source: String, icon: String, size: Number, failures
 const emit = defineEmits(['failed'])
 const loadedSource = ref('')
 const localFailed = ref('')
+const root = ref(null)
+const resolved = ref('')
+watch([root, () => props.source], ([node, source], _, onCleanup) => {
+  resolved.value = ''
+  if (!node || !source?.startsWith(thumbnailPrefix) || props.failures?.has(source) || typeof IntersectionObserver === 'undefined') return
+  let active = true
+  const observer = new IntersectionObserver(async entries => {
+    if (!active || !entries.some(entry => entry.isIntersecting)) return
+    observer.disconnect()
+    const data = await loadThumbnail(source)
+    if (active) resolved.value = data
+  })
+  observer.observe(node)
+  onCleanup(() => { active = false; observer.disconnect() })
+}, { flush: 'post' })
 watch(() => props.source, (next) => {
   if (localFailed.value && localFailed.value !== next) localFailed.value = ''
 })
 const candidate = computed(() => {
   const src = props.source
   if (!src || localFailed.value === src || props.failures?.has(src)) return ''
-  return src
+  return src.startsWith(thumbnailPrefix) ? resolved.value : src
 })
 const ready = computed(() => !!candidate.value && loadedSource.value === candidate.value)
 
@@ -23,15 +45,15 @@ function onError(event) {
   const failedSource = event.currentTarget.getAttribute('src')
   if (failedSource !== candidate.value) return
   loadedSource.value = ''
-  localFailed.value = failedSource
-  emit('failed', failedSource)
+  localFailed.value = props.source
+  emit('failed', props.source)
 }
 </script>
 
 <template>
-  <span class="file-thumbnail" :class="'ft-' + icon" aria-hidden="true">
+  <span ref="root" class="file-thumbnail" :class="'ft-' + icon" aria-hidden="true">
     <UiIcon class="file-thumbnail-placeholder" :class="{ ready }" :name="icon" :size="size" />
-    <img v-if="candidate" :key="candidate" :src="candidate" :class="{ ready }" loading="lazy" decoding="async" alt="" @load="onLoad" @error="onError" />
+    <img v-if="candidate" :key="candidate" :src="candidate" :class="{ ready }" draggable="false" loading="lazy" decoding="async" alt="" @load="onLoad" @error="onError" />
   </span>
 </template>
 

@@ -467,7 +467,7 @@ func TestDropboxMoveCopyAllowSharedFolder(t *testing.T) {
 			t.Errorf("Dropbox %s body missing allow_shared_folder: %#v", r.URL.Path, body)
 		}
 		seen <- body
-		_ = json.NewEncoder(w).Encode(map[string]any{})
+		_, _ = w.Write([]byte(`{"metadata":{".tag":"file","id":"id:copy","name":"movie (1).mp4","path_display":"/shared-target/movie (1).mp4"}}`))
 	}))
 
 	uid, did, _ := SeedAccount(t, "dropbox", &model.TokenInfo{
