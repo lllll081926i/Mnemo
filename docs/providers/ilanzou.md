@@ -84,7 +84,7 @@ copy: false
 | Mkdir | ✅ | `ilanzou.go:129-131` → `filecmd.go:9-27` /file/folder/save | 无 |
 | Rename | ✅ | `ilanzou.go:133-145` → `filecmd.go:32-41` /file/edit 或 /file/folder/edit，kind fallback | 无 |
 | Move | ✅ | `ilanzou.go:125-160` → `filecmd.go:55-79` /file/folder/move CSV，kind fallback | 无（支持文件夹） |
-| Copy | ❌(设计) | `ilanzou.go:170-172` 返回空 | 无 |
+| Copy | ❌(设计) | `ilanzou.go` 返回不支持同盘复制的错误 | 无 |
 | Trash | ✅ | `ilanzou.go` → `filecmd.go` /file/delete status=0，按类型传文件或文件夹 ID | 真实账号待验证 |
 | Delete | ✅ | `ilanzou.go` → `filecmd.go` /file/delete status=-1 | 真实账号待验证 |
 

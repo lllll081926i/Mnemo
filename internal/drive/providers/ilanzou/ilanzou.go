@@ -354,7 +354,6 @@ func (d *Driver) moveWithFallback(ctx context.Context, c drive.Context, refs []d
 	return moved, nil
 }
 
-// Copy: 优享版蓝奏云 API 不支持服务端复制（legacy 返回空数组）。
 func (d *Driver) Copy(ctx context.Context, c drive.Context, refs []drive.FileRef, toParentID, _ string) ([]string, error) {
-	return []string{}, nil
+	return nil, drive.NotSupported("蓝奏优享暂不支持同盘复制")
 }
