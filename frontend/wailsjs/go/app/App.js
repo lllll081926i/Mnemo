@@ -58,6 +58,14 @@ export function CancelUpload(arg1) {
   return window['go']['app']['App']['CancelUpload'](arg1);
 }
 
+export function ChangeManagedTrash(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['ChangeManagedTrash'](arg1, arg2, arg3, arg4);
+}
+
+export function CheckCloudDeletions(arg1, arg2) {
+  return window['go']['app']['App']['CheckCloudDeletions'](arg1, arg2);
+}
+
 export function CheckUpdate() {
   return window['go']['app']['App']['CheckUpdate']();
 }
@@ -252,6 +260,10 @@ export function ListFileVersions(arg1, arg2, arg3) {
 
 export function ListLocalTags(arg1, arg2) {
   return window['go']['app']['App']['ListLocalTags'](arg1, arg2);
+}
+
+export function ListManagedTrash(arg1, arg2) {
+  return window['go']['app']['App']['ListManagedTrash'](arg1, arg2);
 }
 
 export function ListMigrateJobs() {

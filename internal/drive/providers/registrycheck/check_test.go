@@ -95,6 +95,10 @@ func TestOfflineCapabilitiesMatchCompleteAdapters(testContext *testing.T) {
 func TestFileCapabilityAdapters(t *testing.T) {
 	for _, p := range drive.All() {
 		d := p.Factory()
+		if _, ok := d.(drive.CloudDeletionChecker); ok != (p.ID == "onedrive") {
+			t.Errorf("%s 云端删除核对能力登记错误", p.ID)
+		}
+		_, managed := d.(drive.ManagedTrashDriver)
 		_, changes := d.(drive.ChangeDriver)
 		_, version := d.(drive.VersionDriver)
 		_, export := d.(drive.ExportDriver)
@@ -107,6 +111,9 @@ func TestFileCapabilityAdapters(t *testing.T) {
 			t.Errorf("%s 缩略图适配器登记错误", p.ID)
 		}
 		for _, caps := range []drive.Capabilities{p.Caps, d.Capabilities(), drive.RegistryCaps(p.ID)} {
+			if caps.ManagedTrash != managed || managed && !caps.LocalDeletionHistory {
+				t.Errorf("%s 应用回收站能力与适配器不一致", p.ID)
+			}
 			if caps.ChangeNotice != changes || caps.Versions != version || caps.Export != export {
 				t.Errorf("%s 版本历史或导出能力不匹配", p.ID)
 			}

@@ -35,6 +35,7 @@ func init() {
 			// not expose a permanent-delete endpoint through the current API.
 			"changeNotice":    true,
 			"versions":        true,
+			"managedTrash":    true,
 			"recycleBin":      true,
 			"permanentDelete": false,
 			"webEdit":         true,

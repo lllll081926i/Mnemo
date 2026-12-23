@@ -23,6 +23,9 @@ import TransferView from '../views/TransferView.vue'
 const api = vi.hoisted(() => ({
   listDir: vi.fn().mockResolvedValue([]),
   listDeletionHistory: vi.fn(),
+  listManagedTrash: vi.fn(),
+  changeManagedTrash: vi.fn(),
+  checkCloudDeletions: vi.fn(),
   restoreDeletionHistory: vi.fn(),
   listTrash: vi.fn().mockResolvedValue([]),
   search: vi.fn().mockResolvedValue([]),
@@ -329,6 +332,57 @@ describe('文件目标与视图边界', () => {
     await wrapper.get('.pathbar .crumb').trigger('click')
     await flushPromises()
     expect(wrapper.get('.fileitem').text()).toContain(file.name)
+  })
+  it('删除时明确选择回收站，保留文件 ID 并支持按原位置还原', async () => {
+    api.listDeletionHistory.mockResolvedValue([])
+    api.listManagedTrash.mockResolvedValueOnce([{ name: '资料.pdf', fileId: 'a', binId: 'bin', parentId: 'p', parentName: '原目录', status: 'stored' }]).mockResolvedValue([])
+    api.changeManagedTrash.mockResolvedValue(undefined)
+    const wrapper = await setup({ managedTrash: true, recycleBin: true, localDeletionHistory: true })
+    await wrapper.get('.fileitem').trigger('click')
+    await wrapper.get('[title="移入回收站 (Delete)"]').trigger('click')
+    expect(api.trash).not.toHaveBeenCalled()
+    const choices = document.querySelectorAll('.it-choice')
+    expect(choices).toHaveLength(2)
+    expect(choices[0].textContent).toContain('占用网盘空间')
+    choices[0].click()
+    await flushPromises()
+    expect(api.changeManagedTrash).toHaveBeenCalledWith(account.user_id, account.drive_id, 'put', ['a'])
+    await wrapper.get('[aria-label="打开回收站"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('原目录')
+    await wrapper.get('.it-search').setValue('图片')
+    expect(wrapper.find('.it-row').exists()).toBe(false)
+    await wrapper.get('.it-search').setValue('PDF')
+    await wrapper.get('.it-row-actions .primary').trigger('click')
+    await flushPromises()
+    expect(api.changeManagedTrash).toHaveBeenLastCalledWith(account.user_id, account.drive_id, 'restore', ['a'])
+    expect(wrapper.find('.it-row').exists()).toBe(false)
+  })
+  it('网盘原生回收站继续走原删除接口，应用回收站读取失败时仍显示原生记录', async () => {
+    api.listDeletionHistory.mockResolvedValue([{ name: '个人版记录', fileId: 'native', status: 'cloud_deleted', providerType: 'personal' }])
+    api.listManagedTrash.mockRejectedValueOnce(new Error('读取失败'))
+    const wrapper = await setup({ managedTrash: true, recycleBin: true, localDeletionHistory: true, trashRestore: true })
+    await wrapper.get('.fileitem').trigger('click')
+    await wrapper.get('[title="移入回收站 (Delete)"]').trigger('click')
+    document.querySelectorAll('.it-choice')[1].click()
+    await flushPromises()
+    expect(api.trash).toHaveBeenCalledWith(account.user_id, account.drive_id, ['a'])
+    await openTrash(wrapper)
+    expect(wrapper.text()).toContain('读取 Mnemo 回收站失败')
+    expect(wrapper.text()).toContain('个人版记录')
+    expect(wrapper.text()).toContain('云端已删除')
+  })
+  it('切换空间后丢弃未返回的回收站列表', async () => {
+    let finish
+    api.listDeletionHistory.mockResolvedValue([])
+    api.listManagedTrash.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue([])
+    const wrapper = await setup({ managedTrash: true, localDeletionHistory: true })
+    await openTrash(wrapper)
+    await wrapper.setProps({ account: { ...account, drive_id: '另一个空间' } })
+    await openTrash(wrapper)
+    finish([{ name: '过期回收站', fileId: 'a' }])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('过期回收站')
   })
   it('集成回收站保留还原失败原因，切换空间后不显示之前的记录', async () => {
     const record = { fileId: 'b', name: 'A-only', status: 'deleted', providerType: 'personal', size: 10 }

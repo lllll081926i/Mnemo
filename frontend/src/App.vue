@@ -321,7 +321,8 @@ async function remove(acc) {
   try { counts = await AccountRecordCounts(acc.user_id) }
   catch { toast('未能统计本机记录。移除后部分记录可能需要单独清理。', 'warn') }
   const details = counts ? '本机删除记录 ' + counts.deletions + ' 条、已结束的分享转存记录 ' + counts.finished + ' 条。保留待核对转存记录 ' + counts.pending + ' 条' : '本机删除记录和已结束的分享转存记录。保留待核对转存记录'
-  askConfirm(`确定移除账号「${accountName(acc)}」？将清除登录信息、目录缓存、${details}、本地任务和设置。网盘文件不受影响。`, async () => {
+  const binWarning = counts?.managed ? `将丢失 ${counts.managed} 项 Mnemo 回收站的原位置记录。云端文件仍保留在回收站文件夹，可手动移回。` : ''
+  askConfirm(`${binWarning}确定移除账号「${accountName(acc)}」？将清除登录信息、目录缓存、${details}、本地任务和设置。网盘文件不受影响。`, async () => {
     try {
       await removeAccount(acc.user_id)
       if (current.value && current.value.user_id === acc.user_id) current.value = null

@@ -33,6 +33,7 @@ type Capabilities struct {
 	TrashClear           bool   `json:"trashClear"`
 	WebEdit              bool   `json:"webEdit"`
 	TrashWebURL          string `json:"trashWebUrl,omitempty"`
+	ManagedTrash         bool   `json:"managedTrash"`
 	LocalDeletionHistory bool   `json:"localDeletionHistory"`
 
 	CreateShare     bool `json:"createShare"`
@@ -205,6 +206,8 @@ func NewCapabilities(provider string, overrides map[string]bool, extra func(*Cap
 			caps.QuickTransfer = v
 		case "favorite":
 			caps.Favorite = v
+		case "managedTrash":
+			caps.ManagedTrash = v
 		case "localDeletionHistory":
 			caps.LocalDeletionHistory = v
 		case "encryption":

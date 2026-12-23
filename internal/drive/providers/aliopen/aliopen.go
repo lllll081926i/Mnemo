@@ -131,6 +131,7 @@ func init() {
 			"shareHistory":         true,
 			"importShare":          true,
 			"copy":                 true,
+			"managedTrash":         true,
 			"recycleBin":           true,
 			"permanentDelete":      true,
 			"localDeletionHistory": true,

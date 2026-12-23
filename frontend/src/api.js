@@ -669,6 +669,9 @@ export function cancelSearch(requestId) {
   const fn = typeof window !== 'undefined' ? window.go?.app?.App?.CancelSearch : App.CancelSearch
   return typeof fn === 'function' ? fn(requestId) : Promise.resolve()
 }
+export function checkCloudDeletions(userId, driveId) { return appBridge('CheckCloudDeletions')(userId, driveId) }
+export function listManagedTrash(userId, driveId) { return appBridge('ListManagedTrash')(userId, driveId) }
+export function changeManagedTrash(userId, driveId, action, ids) { return appBridge('ChangeManagedTrash')(userId, driveId, action, ids) }
 export function listDeletionHistory(userId, driveId) { return appBridge('ListDeletionHistory')(userId, driveId) }
 export function restoreDeletionHistory(userId, driveId, fileId) { return appBridge('RestoreDeletionHistory')(userId, driveId, fileId) }
 export function previewEnterpriseTrash(userId, driveId) { return appBridge('PreviewEnterpriseTrash')(userId, driveId) }

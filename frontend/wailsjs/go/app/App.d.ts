@@ -34,6 +34,10 @@ export function CancelUpdate():Promise<boolean>;
 
 export function CancelUpload(arg1:string):Promise<void>;
 
+export function ChangeManagedTrash(arg1:string,arg2:string,arg3:string,arg4:Array<string>):Promise<void>;
+
+export function CheckCloudDeletions(arg1:string,arg2:string):Promise<number>;
+
 export function CheckUpdate():Promise<app.CheckUpdateResult>;
 
 export function ClearCache():Promise<void>;
@@ -131,6 +135,8 @@ export function ListFavorites(arg1:string,arg2:string):Promise<Array<store.Favor
 export function ListFileVersions(arg1:string,arg2:string,arg3:string):Promise<Array<drive.FileVersion>>;
 
 export function ListLocalTags(arg1:string,arg2:string):Promise<Array<store.LocalTag>>;
+
+export function ListManagedTrash(arg1:string,arg2:string):Promise<Array<model.DeletionRecord>>;
 
 export function ListMigrateJobs():Promise<Array<model.MigrateJob>>;
 

@@ -134,6 +134,46 @@ async function main() {
     window.go={app:{App:new Proxy(api,{get:(target,key)=>(...args)=>{window.__qaCalls.push({method:key,args});return target[key] ? target[key](...args) : Promise.resolve(null)}})}}
   }, { themeQA: ['QA_THEME_ONLY', 'QA_PAGE_MOTION_ONLY', 'QA_FILE_PREVIEW_ONLY', 'QA_FILE_SCROLL_ONLY', 'QA_COLUMNS_KEYBOARD_ONLY'].some(flag => process.env[flag] === '1'), railMotionQA: process.env.QA_RAIL_MOTION_ONLY === '1', previewQA: process.env.QA_FILE_PREVIEW_ONLY === '1', startupQA: process.env.QA_STARTUP_ONLY === '1', shareImportQA: process.env.QA_SHARE_IMPORT_ONLY === '1', offlineQA: process.env.QA_TRANSFER_OFFLINE_ONLY === '1', fileScrollQA: process.env.QA_FILE_SCROLL_ONLY === '1' })
   try {
+    if (process.env.QA_MANAGED_TRASH_ONLY === '1') {
+      await page.addInitScript(() => {
+        const app = window.go.app.App
+        const acc = { user_id: 'onedrive_demo', drive_id: 'space', custom_name: '测试账号', token: { provider_drive_type: 'personal' } }
+        app.ListAccounts = async () => [acc]
+        app.ListProviders = async () => [{ ID: 'onedrive', Meta: { label: 'OneDrive', icon: 'drive-icons/onedrive.svg', rootKey: 'root' }, Capabilities: {
+          recycleBin: true, managedTrash: true, localDeletionHistory: true, trashRestore: true, changeNotice: true, trashWebUrl: 'https://onedrive.live.com/', download: true, upload: true, createFolder: true, search: true,
+        } }]
+        app.RefreshAccount = async () => acc
+        app.RefreshAccountNow = async () => acc
+        app.CloudRevision = async () => 1
+        let moved = false
+        app.ListManagedTrash = async () => moved ? [{ fileId: 'file-0', name: '资料-00000.txt', parentName: '项目文档', parentId: 'root', binId: 'bin', status: 'stored', deletedAt: 1700000000, size: 1024 }] : []
+        app.ChangeManagedTrash = async (_, __, action) => { moved = action === 'put' }
+        app.ListDeletionHistory = async () => [{ fileId: 'file-5', name: '会议资料.docx', providerType: 'personal', status: 'cloud_deleted', size: 525673, deletedAt: 1700001234 }]
+      })
+      page.setDefaultTimeout(7000)
+      await page.setViewportSize({ width: 1024, height: 680 })
+      await page.goto(process.env.QA_URL || 'http://127.0.0.1:5173')
+      await page.locator('.fileitem').first().click()
+      await page.getByTitle('移入回收站 (Delete)').click()
+      await page.locator('.it-choice').first().waitFor()
+      await page.waitForTimeout(250)
+      await page.screenshot({ path: path.join(output, 'trash-choice.png') })
+      await page.locator('.it-choice').first().click()
+      await page.getByRole('button', { name: '打开回收站' }).click()
+      await page.locator('.it-row').first().waitFor()
+      assert.equal(await page.locator('.it-row').count(), 2)
+      await page.waitForTimeout(250)
+      await page.screenshot({ path: path.join(output, 'trash.png') })
+      await page.locator('.it-search').fill('00000')
+      assert.equal(await page.locator('.it-row').count(), 1)
+      await page.getByRole('button', { name: '原地还原' }).click()
+      await page.locator('.it-row').waitFor({ state: 'detached' })
+      await page.locator('.it-search').fill('')
+      assert.equal(await page.locator('.it-row').count(), 1)
+      assert.deepEqual(errors, [])
+      console.log('回收站选择、查看、筛选、原地还原均通过')
+      return
+    }
     if (process.env.QA_LAYOUT_REGRESSION_ONLY === '1') {
       await page.goto(process.env.QA_URL || 'http://127.0.0.1:5173')
       await page.locator('.fileitem').first().waitFor()

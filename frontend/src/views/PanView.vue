@@ -6,7 +6,7 @@ import {
   AddFavorite, RemoveFavorite, ListFavorites, ListMigrateJobs, OfflineDownload, PickDirectory, PickFiles,
   formatBytes, formatTime, formatTimeParts, iconOf, extOf, openKindOf, copyText,
   capsOf, providerMetaOf, providerOf, accountName, providerIconUrl, GetDirectoryCache, SaveDirectoryCache, DeleteDirectoryCache, OpenBrowser,
-  openTrashWebsite as openTrashWebsiteApi, listDeletionHistory, restoreDeletionHistory, previewEnterpriseTrash, clearDeletionHistory,
+  openTrashWebsite as openTrashWebsiteApi, listManagedTrash, changeManagedTrash, checkCloudDeletions, listDeletionHistory, restoreDeletionHistory, previewEnterpriseTrash, clearDeletionHistory,
   openPreviewWindow, onEvent, CloudRevision, ExportFile, openCloudEditor,
 } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
@@ -40,7 +40,16 @@ const enterpriseTrashSnapshot = ref(null)
 const hasIntegratedTrash = computed(() => !caps.value.trashView && !!(caps.value.localDeletionHistory || caps.value.trashWebUrl))
 const hasAnyTrashEntry = computed(() => !!(caps.value.trashView || caps.value.localDeletionHistory || caps.value.trashWebUrl))
 const isEnterpriseOneDrive = computed(() => ['business', 'documentLibrary'].includes(props.account?.token?.provider_drive_type))
-const deletionStatusText = (status) => ({ delete_pending: '删除中', delete_unknown: '删除状态未知', deleted: '已删除', restore_pending: '恢复中', restore_unknown: '恢复状态未知', restored: '已恢复' }[status] || '状态未知')
+const deletionStatusText = (status) => ({ delete_pending: '删除中', delete_unknown: '删除状态未知', deleted: '已删除', cloud_deleted: '云端已删除', restore_pending: '恢复中', restore_unknown: '恢复状态未知', restored: '已恢复' }[status] || '状态未知')
+
+const managedRecords = ref([])
+const managedError = ref('')
+const trashQuery = ref('')
+const trashChoice = ref(null)
+const matchesTrash = item => !trashQuery.value.trim() || String(item.name || '').toLowerCase().includes(trashQuery.value.trim().toLowerCase())
+const visibleManaged = computed(() => managedRecords.value.filter(matchesTrash))
+const visibleNative = computed(() => integratedTrashRecords.value.filter(matchesTrash))
+const visibleEnterprise = computed(() => (enterpriseTrashSnapshot.value?.items || []).filter(matchesTrash))
 
 async function loadIntegratedTrash() {
   if (!uid.value || !did.value || integratedTrashBusy.value) return
@@ -48,19 +57,65 @@ async function loadIntegratedTrash() {
   const user = uid.value, drive = did.value
   integratedTrashBusy.value = true
   integratedTrashError.value = ''
+  managedError.value = ''
   try {
-    const list = caps.value.localDeletionHistory ? await listDeletionHistory(user, drive) : []
-    if (generation === trashGeneration) {
-      integratedTrashRecords.value = (Array.isArray(list) ? list : []).map(item => ({ ...item, user, drive }))
-    }
-  } catch {
-    if (generation === trashGeneration) {
-      integratedTrashRecords.value = []
-      integratedTrashError.value = '读取本地删除记录失败，请刷新重试'
-    }
+    const [local, managed] = await Promise.allSettled([
+      caps.value.localDeletionHistory ? listDeletionHistory(user, drive) : [],
+      caps.value.managedTrash ? listManagedTrash(user, drive) : [],
+    ])
+    if (generation !== trashGeneration) return
+    const bind = rows => (rows || []).map(item => ({ ...item, user, drive }))
+    integratedTrashRecords.value = bind(local.value).sort((a, b) => b.deletedAt - a.deletedAt)
+    managedRecords.value = bind(managed.value)
+    if (local.status === 'rejected') integratedTrashError.value = '读取本地删除记录失败，请刷新重试'
+    if (managed.status === 'rejected') managedError.value = '读取 Mnemo 回收站失败，请刷新重试。' + String(managed.reason)
   } finally {
     if (generation === trashGeneration) integratedTrashBusy.value = false
   }
+}
+
+function requestTrash(ids) {
+  if (!ids.length || !caps.value.recycleBin || mode.value === 'trash') return
+  const choice = { ids: [...ids], user: uid.value, drive: did.value, view: currentViewKey() }
+  if (!caps.value.managedTrash) return submitTrash(choice, false)
+  trashChoice.value = choice
+  modal.value = 'trash-choice'
+}
+
+async function submitTrash(choice, managed) {
+  if (!choice || choice.view !== currentViewKey() || choice.user !== uid.value || choice.drive !== did.value) return
+  const { ids, user, drive } = choice
+  if (modal.value === 'trash-choice') modal.value = null
+  trashChoice.value = null
+  const success = await run(() => managed ? changeManagedTrash(user, drive, 'put', ids) : trash(user, drive, ids),
+    managed ? '已移入 Mnemo 回收站' : '已移入回收站', { removeIds: ids, extraModes: ['trash'] })
+  if (!success && choice.view === currentViewKey()) await refresh()
+}
+
+async function actOnManaged(record, action) {
+  if (record.user !== uid.value || record.drive !== did.value || integratedTrashBusy.value || mode.value !== 'trash') return
+  const generation = trashGeneration
+  integratedTrashBusy.value = true
+  restoreError.value = ''
+  try {
+    await changeManagedTrash(record.user, record.drive, action, [record.fileId])
+    if (generation !== trashGeneration) return
+    if (action === 'restore') forgetRemoved(record.user, record.drive, [record.fileId])
+    const dirs = new Set([record.parentId, record.binId, rootKey.value, dirId.value])
+    await Promise.all([...dirs].map(id => invalidateDirCache(record.user, record.drive, 'list', id)))
+    if (generation === trashGeneration) emit('toast', action === 'restore' ? '已核实文件在原目录' : '已移入网盘原生回收站', 'success')
+  } catch (failure) {
+    if (generation === trashGeneration) restoreError.value = '「' + record.name + '」' + String(failure)
+  } finally {
+    if (generation === trashGeneration) {
+      integratedTrashBusy.value = false
+      await loadIntegratedTrash()
+    }
+  }
+}
+
+function discardManaged(record) {
+  askConfirm('将「' + record.name + '」移入网盘原生回收站后，Mnemo 不再保留原地还原入口。文件到期可能被网盘自动清理。', () => actOnManaged(record, 'native'), { danger: true, title: '移入网盘原生回收站', okText: '确认移入' })
 }
 
 async function restoreIntegratedTrashRecord(record) {
@@ -76,6 +131,25 @@ async function restoreIntegratedTrashRecord(record) {
     await invalidateDirCache(record.user, record.drive, 'list', dirId.value)
   } catch (failure) {
     if (generation === trashGeneration) restoreError.value = `还原「${record.name}」失败：${String(failure)}`
+  } finally {
+    if (generation === trashGeneration) {
+      integratedTrashBusy.value = false
+      await loadIntegratedTrash()
+    }
+  }
+}
+
+async function checkRecentDeletes() {
+  if (integratedTrashBusy.value) return
+  const generation = trashGeneration
+  integratedTrashBusy.value = true
+  restoreError.value = ''
+  try {
+    const count = await checkCloudDeletions(uid.value, did.value)
+    if (generation !== trashGeneration) return
+    emit('toast', count ? '已核实 ' + count + ' 项云端删除' : '本次未发现新的可还原项目。完整列表请查看官网。', 'info')
+  } catch (failure) {
+    if (generation === trashGeneration) restoreError.value = '核对云端删除失败。' + String(failure)
   } finally {
     if (generation === trashGeneration) {
       integratedTrashBusy.value = false
@@ -101,7 +175,7 @@ async function loadEnterpriseTrashPreview() {
 
 function confirmClearIntegratedTrash() {
   const generation = trashGeneration
-  askConfirm('仅清除本机删除记录，不影响云端回收站中的文件。确定清除？', async () => {
+  askConfirm('此操作会清除本机记录的网盘原生删除历史，可能失去原生还原入口。Mnemo 回收站中的待还原项目和网盘文件仍会保留。确定清除？', async () => {
     if (generation !== trashGeneration || integratedTrashBusy.value) return
     integratedTrashBusy.value = true
     try {
@@ -1236,6 +1310,7 @@ async function refreshFromToolbar() {
 }
 
 function showTrash() {
+  trashQuery.value = ''
   mode.value = 'trash'
   selected.value = []
   treeSelected.value = 'trash'
@@ -2000,7 +2075,7 @@ function onMenuSelect(action) {
     case 'migrate':
       if (!canMigrate.value) { emit('toast', '暂无支持接收迁移的目标网盘账号', 'error'); return }
       modalFile.value = list; migrateTarget.value = ''; migrateDir.value = 'root'; migrateDirName.value = '根目录'; migrateDirPick.value = false; modal.value = 'migrate'; break
-    case 'trash': run(() => trash(uid.value, did.value, ids), '已移入回收站', { removeIds: ids, extraModes: ['trash'] }); break
+    case 'trash': requestTrash(ids); break
     case 'delete':
       askConfirm(`确定彻底删除选中的 ${list.length} 项？此操作不可撤销。`, () => run(() => remove(uid.value, did.value, ids), '已彻底删除', { removeIds: ids, extraModes: ['trash', 'list'] }), { danger: true, title: '彻底删除' })
       break
@@ -2143,6 +2218,7 @@ function ensureUploadDestination(destination) {
   return false
 }
 watch([uid, did, dirId, mode], () => {
+  if (modal.value === 'trash-choice') modal.value = null
   if (conflictModal.value) conflictModal.value.onPolicy(null)
 })
 
@@ -2293,9 +2369,7 @@ function confirmDeleteSelected() {
 }
 
 function trashSelected() {
-  if (!selected.value.length) return
-  const ids = selIds(), snapUid = uid.value, snapDid = did.value
-  run(() => trash(snapUid, snapDid, ids), '已移入回收站', { removeIds: ids, extraModes: ['trash'] })
+  if (selected.value.length) requestTrash(selIds())
 }
 
 // ---------- 收藏打开 ----------
@@ -2492,6 +2566,10 @@ watch([uid, did, rootKey], () => {
   startChangePolling()
   searchReturn.value = null
   trashGeneration++
+  managedRecords.value = []
+  managedError.value = ''
+  trashQuery.value = ''
+  trashChoice.value = null
   integratedTrashRecords.value = []
   enterpriseTrashSnapshot.value = null
   integratedTrashBusy.value = false
@@ -2939,7 +3017,7 @@ onBeforeUnmount(() => {
           </nav>
 
           <!-- 现代规整工具栏：同类操作成组分段，文案等长对齐，左右逻辑分区 -->
-          <div class="toppanbtns pan-file-toolbar" role="group" aria-label="文件操作" :class="{ 'has-selection': selectedCount }">
+          <div v-if="!(mode === 'trash' && hasIntegratedTrash)" class="toppanbtns pan-file-toolbar" role="group" aria-label="文件操作" :class="{ 'has-selection': selectedCount }">
             <!-- 固定锚点：批量选择胶囊（未选中与选中复用同一节点，无跳动） -->
             <div v-if="!(mode === 'trash' && hasIntegratedTrash) && (selectedCount || listShown.length)" ref="selectionTools" class="toppanbtn sel-mgmt">
               <div class="tbtn-group">
@@ -2978,6 +3056,7 @@ onBeforeUnmount(() => {
                     <button type="button" class="sq-clear" title="退出搜索" aria-label="退出搜索" @click="exitToolbarSearch"><UiIcon name="close" :size="13" /></button>
                   </form>
                   <div class="tbtn-group icon-group">
+                    <button v-if="mode === 'list' && hasIntegratedTrash" type="button" class="tbtn icon" title="打开回收站" aria-label="打开回收站" @click="showTrash"><UiIcon name="trash" :size="15" /></button>
                     <button class="tbtn icon pan-refresh" :aria-disabled="refreshBusy" :aria-busy="refreshBusy" title="刷新 (F5)" aria-label="刷新" @click="refreshFromToolbar"><UiIcon name="refresh" :size="15" /></button>
                     <button v-if="caps.search && mode !== 'search'" ref="searchButton" class="tbtn icon" title="当前盘在线搜索 (Ctrl/⌘+F)" aria-label="当前盘在线搜索" @click="enterSearch"><UiIcon name="search" :size="15" /></button>
                     <button v-if="caps.offlineDownload && mode === 'list'" class="tbtn icon" title="云离线下载" aria-label="云离线下载" @click="inputText = ''; modal = 'offline'"><UiIcon name="cloud-down" :size="15" /></button>
@@ -3023,19 +3102,21 @@ onBeforeUnmount(() => {
               <div class="it-banner-info">
                 <UiIcon name="trash" :size="18" />
                 <div>
-                  <strong>集成回收站 · {{ meta.label || '当前网盘' }}</strong>
+                  <strong>回收站 · {{ meta.label || '当前网盘' }}</strong>
                   <p>
-                    <template v-if="isEnterpriseOneDrive">此处记录本机在 Mnemo 中的删除操作，并支持一键读取 OneDrive 企业站点一级回收站；完整管理与二级回收站可直达官网。</template>
-                    <template v-else-if="caps.localDeletionHistory && caps.trashRestore">此处记录本机在 Mnemo 中移入回收站的文件，支持直接原地还原；网页端或历史删除记录可前往官网查看。</template>
-                    <template v-else>此处记录本机在 Mnemo 中移入回收站的文件；由于当前网盘开放接口限制，还原或清空请在官网回收站完成。</template>
+                    <template v-if="isEnterpriseOneDrive">可主动读取企业站点一级回收站。二级回收站和网盘原生还原请前往官网。</template>
+                    <template v-else-if="caps.trashRestore">支持原地还原。可核对本次运行期间最近收到的 20 条删除通知，包括其他设备的操作。完整历史请前往官网。</template>
+                    <template v-else>可还原通过本机移入 Mnemo 回收站的文件。网盘原生回收站请在官网管理。</template>
                   </p>
                 </div>
               </div>
               <div class="it-banner-actions">
-                <button type="button" class="tbtn" :disabled="integratedTrashBusy" @click="loadIntegratedTrash"><UiIcon name="refresh" :size="14" />刷新记录</button>
+                <input v-model="trashQuery" class="input it-search" type="search" aria-label="按名称筛选回收站" placeholder="按名称筛选" />
+                <button type="button" class="tbtn" :disabled="integratedTrashBusy" @click="loadIntegratedTrash"><UiIcon name="refresh" :size="14" />刷新</button>
+                <button v-if="caps.trashRestore && caps.changeNotice" type="button" class="tbtn" :disabled="integratedTrashBusy" @click="checkRecentDeletes">核对云端删除</button>
                 <button v-if="isEnterpriseOneDrive" type="button" class="tbtn primary" :disabled="integratedTrashBusy" @click="loadEnterpriseTrashPreview"><UiIcon name="cloud" :size="14" />读取企业一级回收站</button>
                 <button v-if="caps.trashWebUrl" type="button" class="tbtn" @click="openTrashWebsite"><UiIcon name="external" :size="14" />官网回收站</button>
-                <button v-if="caps.localDeletionHistory" type="button" class="tbtn danger" :disabled="integratedTrashBusy || !integratedTrashRecords.length" @click="confirmClearIntegratedTrash"><UiIcon name="trash" :size="14" />清除本机记录</button>
+                <button v-if="caps.localDeletionHistory" type="button" class="tbtn danger" :disabled="integratedTrashBusy || !integratedTrashRecords.length" @click="confirmClearIntegratedTrash"><UiIcon name="trash" :size="14" />清除本机历史</button>
               </div>
             </div>
 
@@ -3049,29 +3130,59 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="it-content">
+              <section v-if="caps.managedTrash" class="it-section">
+                <div class="it-section-head">
+                  <h3>Mnemo 回收站</h3>
+                  <span class="it-section-cnt">{{ visibleManaged.length }} 项</span>
+                </div>
+                <p class="it-scope-hint">文件存放在网盘根目录的专用文件夹中，继续占用空间。原位置由本机记录。</p>
+                <div v-if="managedError" role="alert" class="directory-stale">{{ managedError }}</div>
+                <div v-else-if="integratedTrashBusy && !managedRecords.length" class="it-empty">正在核对文件…</div>
+                <div v-else-if="!visibleManaged.length" class="it-empty">{{ trashQuery.trim() ? '没有匹配的项目' : '删除文件时选择「Mnemo 回收站」，即可在这里还原。' }}</div>
+                <div v-else class="it-list">
+                  <div v-for="record in visibleManaged" :key="record.fileId" class="it-row">
+                    <div class="it-row-icon"><UiIcon :name="record.isDir ? 'folder' : iconOf(record)" :size="18" /></div>
+                    <div class="it-row-main">
+                      <div class="it-row-name" :title="record.name">{{ record.name }}</div>
+                      <div class="it-row-meta">
+                        {{ formatTime(record.deletedAt) }} · {{ record.isDir ? '文件夹' : formatBytes(record.size) }} · 原位置 {{ record.parentName }}
+                      </div>
+                      <div v-if="record.status !== 'stored'" class="it-row-meta">云端位置待核对，请检查「{{ record.binName }}」和原目录。</div>
+                    </div>
+                    <div class="it-row-actions">
+                      <button class="tbtn primary" type="button" :disabled="integratedTrashBusy" @click="actOnManaged(record, 'restore')">
+                        <UiIcon name="restore" :size="14" />{{ record.status === 'stored' ? '原地还原' : '核对并还原' }}
+                      </button>
+                      <button v-if="record.status === 'stored'" class="tbtn" type="button" :disabled="integratedTrashBusy" @click="discardManaged(record)">移入网盘回收站</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
               <section class="it-section">
                 <div class="it-section-head">
-                  <h3>本机删除记录</h3>
-                  <span class="it-section-cnt">{{ integratedTrashRecords.length }} 项</span>
+                  <h3>网盘原生回收站 · 本机删除记录</h3>
+                  <span class="it-section-cnt">{{ visibleNative.length }} 项</span>
                 </div>
                 <div v-if="integratedTrashBusy && !integratedTrashRecords.length" class="it-empty">正在读取删除记录…</div>
+                <div v-else-if="integratedTrashError && !integratedTrashRecords.length" class="it-empty">请刷新重试</div>
+                <div v-else-if="!visibleNative.length && trashQuery.trim()" class="it-empty">没有匹配的项目</div>
                 <div v-else-if="!integratedTrashRecords.length" class="workspace-empty-state">
                   <UiIcon name="trash" :size="36" />
                   <span class="wes-title">暂无本机删除记录</span>
                   <span class="wes-desc">在 Mnemo 中移入回收站的文件会自动记录在此处；如需查看其他设备删除的文件，请点击上方「官网回收站」。</span>
                 </div>
                 <div v-else class="it-list">
-                  <div v-for="record in integratedTrashRecords" :key="record.fileId" class="it-row">
+                  <div v-for="record in visibleNative" :key="record.fileId" class="it-row">
                     <div class="it-row-icon" :class="'ft-' + iconOf({ name: record.name })">
                       <UiIcon :name="iconOf({ name: record.name })" :size="18" />
                     </div>
                     <div class="it-row-main">
                       <div class="it-row-name" :title="record.name">{{ record.name }}</div>
-                      <div class="it-row-meta">{{ formatTime(record.deletedAt) }} · {{ formatBytes(record.size) }} · <span class="badge">{{ deletionStatusText(record.status) }}</span></div>
+                      <div class="it-row-meta">{{ record.status === 'cloud_deleted' ? '核对时间 ' : '' }}{{ formatTime(record.deletedAt) }} · {{ record.isDir ? '文件夹' : formatBytes(record.size) }} · <span class="badge">{{ deletionStatusText(record.status) }}</span></div>
                     </div>
                     <div class="it-row-actions">
                       <button
-                        v-if="record.providerType === 'personal' && record.status !== 'restored'"
+                        v-if="caps.trashRestore && record.providerType === 'personal' && record.status !== 'restored'"
                         type="button"
                         class="tbtn primary"
                         :disabled="integratedTrashBusy"
@@ -3088,12 +3199,12 @@ onBeforeUnmount(() => {
               <section v-if="enterpriseTrashSnapshot" class="it-section">
                 <div class="it-section-head">
                   <h3>企业云端一级回收站</h3>
-                  <span class="it-section-cnt">{{ enterpriseTrashSnapshot.items?.length || 0 }} 项</span>
+                  <span class="it-section-cnt">{{ visibleEnterprise.length }} 项</span>
                 </div>
                 <p class="it-scope-hint">{{ enterpriseTrashSnapshot.scope }}</p>
-                <div v-if="!enterpriseTrashSnapshot.items?.length" class="it-empty">一级回收站为空</div>
+                <div v-if="!visibleEnterprise.length" class="it-empty">{{ trashQuery.trim() ? '没有匹配的项目' : '一级回收站为空' }}</div>
                 <div v-else class="it-list">
-                  <div v-for="item in enterpriseTrashSnapshot.items" :key="item.siteId + item.id" class="it-row">
+                  <div v-for="item in visibleEnterprise" :key="item.siteId + item.id" class="it-row">
                     <div class="it-row-icon" :class="'ft-' + iconOf({ name: item.name })">
                       <UiIcon :name="iconOf({ name: item.name })" :size="18" />
                     </div>
@@ -3356,6 +3467,19 @@ onBeforeUnmount(() => {
     </teleport>
 
 
+
+    <Modal v-if="modal === 'trash-choice' && trashChoice" title="选择回收站" width="460px" @close="modal = null">
+      <p class="it-choice-label">将选中的 {{ trashChoice.ids.length }} 项移到哪里？</p>
+      <button type="button" class="it-choice" @click="submitTrash(trashChoice, true)">
+        <UiIcon name="restore" :size="18" />
+        <span><strong>Mnemo 回收站</strong>可在本机原地还原。文件移到当前网盘根目录的专用文件夹，继续占用网盘空间，其他设备也能看到。原位置仅保存在本机。</span>
+      </button>
+      <button type="button" class="it-choice" @click="submitTrash(trashChoice, false)">
+        <UiIcon name="trash" :size="18" />
+        <span><strong>网盘原生回收站</strong>{{ caps.trashRestore ? '支持从本机记录还原。' : '需在网盘官网还原。' }}保留期限由网盘决定，到期可能自动清理。</span>
+      </button>
+      <template #actions><button type="button" class="btn" @click="modal = null">取消</button></template>
+    </Modal>
 
     <!-- 新建文件夹 -->
     <Modal v-if="modal === 'mkdir'" title="新建文件夹" @close="modal = null">

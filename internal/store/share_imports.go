@@ -77,6 +77,7 @@ func pendingImport(receipt model.ShareImportReceipt) bool {
 }
 
 type AccountRecordCounts struct {
+	Managed   int `json:"managed"`
 	Deletions int `json:"deletions"`
 	Finished  int `json:"finished"`
 	Pending   int `json:"pending"`
@@ -96,6 +97,9 @@ func (s *Store) AccountRecordCounts(userID string) (counts AccountRecordCounts, 
 	for _, r := range records {
 		if r.UserID == userID {
 			counts.Deletions++
+			if r.IDKind == "mnemo" && r.Status != "restored" && r.Status != "discarded" {
+				counts.Managed++
+			}
 		}
 	}
 	for _, r := range receipts {

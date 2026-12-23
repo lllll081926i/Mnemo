@@ -94,6 +94,12 @@ Mnemo 执行软删除前保存本机删除记录，记录按账号和空间隔�
 
 ## 7. 回收站
 
+个人版及工作或学校账号均可选择「Mnemo 回收站」。文件移动到当前网盘根目录的专用文件夹，仍占用空间。保留专用文件夹的名称、位置和私有权限。应用用本机保存的原父目录 ID 和文件 ID 核对后还原。遇到重名或父目录不可用时停止。移除账号后仍可在云端手动移回，应用会失去原位置记录。
+
+个人版还可以在回收站点击「核对云端删除」。应用从文件页开始轮询后的增量通知中保留最近 20 个候选 ID，按 ID 向 Graph 读取已删除项目。仅将网盘确认已删除、身份相符的项目补入本机记录。显示的核对时间可能晚于删除时间。启动前的历史、未收到的增量、已经永久删除的文件不会据此补齐。完整列表请查看官网。已使用模拟接口验证跨设备核对和应用回收站流程。
+
+下表为原生回收站能力。
+
 | 操作 | 状态 | 说明 |
 |------|:----:|------|
 | Trash | ✅ | Graph DELETE（移入回收站） |
@@ -110,9 +116,9 @@ Graph 的 `fileStorageContainer` 回收站列表只面向 SharePoint Embedded，
 - 用户复制的网页请求是 `SP.Web.GetContextWebThemeData`，用于获取站点主题信息，不是回收站数据接口；请求携带登录 Cookie，不能放进源码、日志或诊断材料，也不能作为应用鉴权方案。
 - SimpleList 还实现了 `GET /items/{id}/content?format=pdf` 的 Office 文档转 PDF，以及独立的 `/items/{id}/thumbnails` 缩略图获取；前者可作为高保真文档预览的候选，但需考虑格式支持、响应重定向和缓存。其 `/items/{id}/permanentDelete` 是永久删除，不能因示例有此方法就自动提供回收站“清空”按钮。
 - [CuteOne](https://github.com/Hackxiaoya/CuteOne) 的 `app/admin/drive/logic.py` 实现了 Graph 文件列表、新建、重命名和删除，但未找到回收站列表或恢复协议，不能作为回收站实现依据。
-- [Graph beta 的 SharePoint 站点回收站列表](https://learn.microsoft.com/en-us/graph/api/recyclebin-list-items?view=graph-rest-beta) 提供 `GET /sites/{siteId}/recycleBin/items`，可作为工作/学校账号的**候选只读方案**；现有授权的 `Files.ReadWrite` 高于文档所列的 `Files.Read` 最低权限，但本机只有个人账号，尚未用企业租户验证 OneDrive 个人站点是否能列出。返回的 `recycleBinItem.id` 是删除事务 ID，不是可直接传给个人版 `/restore` 的 driveItem ID；Graph beta 的对应恢复文档只覆盖 SharePoint Embedded 容器，不能据此宣称普通 OneDrive 可站内恢复。
+- [Graph beta 的 SharePoint 站点回收站列表](https://learn.microsoft.com/en-us/graph/api/recyclebin-list-items?view=graph-rest-beta) 提供 `GET /sites/{siteId}/recycleBin/items`，可作为工作/学校账号的**实验性只读入口**；现有授权的 `Files.ReadWrite` 高于文档所列的 `Files.Read` 最低权限，但本机只有个人账号，尚未用企业租户验证 OneDrive 个人站点是否能列出。返回的 `recycleBinItem.id` 是删除事务 ID，不是可直接传给个人版 `/restore` 的 driveItem ID；Graph beta 的对应恢复文档只覆盖 SharePoint Embedded 容器，不能据此宣称普通 OneDrive 可站内恢复。
 - 本机个人站点标识可从 Graph 获取，但 `GET /beta/sites/{siteId}/recycleBin/items` 的只读实测返回 HTTP 400 `BadRequest`，因此不能把此方案当作个人版替代接口。SimpleList 的 `permanentDelete` 也不能直接借用到个人版：[rclone 的 OneDrive 文档](https://rclone.org/onedrive/) 明确指出该 Graph 方法仅适用于工作/学校版及 SharePoint 文档库。
-- 若未来要支持工作/学校账号的完整恢复，应单独获取面向 SharePoint 的访问令牌并验证 `/_api/web/recyclebin` 与恢复端点；不能把当前面向 Graph 的令牌发送给 SharePoint 域名。个人版可考虑仅维护“本应用删除记录”并凭已知 driveItem ID 查询和恢复，但必须明确标为不完整视图，不能伪装成官网全部回收站。
+- 若未来要支持工作/学校账号的完整恢复，应单独获取面向 SharePoint 的访问令牌并验证 `/_api/web/recyclebin` 与恢复端点；不能把当前面向 Graph 的令牌发送给 SharePoint 域名。个人版按已知 driveItem ID 核对，视图范围见本节开头。
 
 ---
 

@@ -71,6 +71,13 @@ func journaledTrash(ctx context.Context, driver Driver, account Context, fileIDs
 		return nil, err
 	}
 	defer release()
+	if err := protectManagedTrash(driver, account, fileIDs); err != nil {
+		return nil, err
+	}
+	return trashWithCheckpoint(ctx, driver, account, fileIDs, journal, nil)
+}
+
+func trashWithCheckpoint(ctx context.Context, driver Driver, account Context, fileIDs []string, journal DeletionJournal, expected *model.DeletionRecord) ([]string, error) {
 	changes := make([]model.DeletionRecord, 0, len(fileIDs))
 	for _, fileID := range fileIDs {
 		var file *model.File
@@ -85,6 +92,9 @@ func journaledTrash(ctx context.Context, driver Driver, account Context, fileIDs
 		}
 		if file == nil || file.FileID != fileID {
 			return nil, errors.New("删除项元数据身份无效，未执行删除")
+		}
+		if expected != nil && (file.ParentFileID != expected.BinID || file.Name != expected.Name || file.IsDir != expected.IsDir) {
+			return nil, errors.New("回收站项目位置或名称已变化，未删除")
 		}
 		providerType := ""
 		if account.Token != nil {
@@ -137,7 +147,7 @@ func journaledRestore(ctx context.Context, driver Driver, account Context, fileI
 	pendingIDs := []string{}
 	confirmed := []string{}
 	for _, record := range records {
-		if !selected[record.FileID] {
+		if record.IDKind == "mnemo" || !selected[record.FileID] {
 			continue
 		}
 		if record.IDKind != "driveItem" {

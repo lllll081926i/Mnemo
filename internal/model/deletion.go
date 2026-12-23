@@ -1,6 +1,10 @@
 package model
 
 type DeletionRecord struct {
+	BinID        string `json:"binId,omitempty"`
+	BinName      string `json:"binName,omitempty"`
+	BinRoot      string `json:"binRoot,omitempty"`
+	ParentName   string `json:"parentName,omitempty"`
 	UserID       string `json:"userId"`
 	DriveID      string `json:"driveId"`
 	FileID       string `json:"fileId"`

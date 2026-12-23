@@ -313,6 +313,7 @@ export namespace drive {
 	    trashClear: boolean;
 	    webEdit: boolean;
 	    trashWebUrl?: string;
+	    managedTrash: boolean;
 	    localDeletionHistory: boolean;
 	    createShare: boolean;
 	    shareExpiration: boolean;
@@ -366,6 +367,7 @@ export namespace drive {
 	        this.trashClear = source["trashClear"];
 	        this.webEdit = source["webEdit"];
 	        this.trashWebUrl = source["trashWebUrl"];
+	        this.managedTrash = source["managedTrash"];
 	        this.localDeletionHistory = source["localDeletionHistory"];
 	        this.createShare = source["createShare"];
 	        this.shareExpiration = source["shareExpiration"];
@@ -1102,6 +1104,10 @@ export namespace model {
 	
 	
 	export class DeletionRecord {
+	    binId?: string;
+	    binName?: string;
+	    binRoot?: string;
+	    parentName?: string;
 	    userId: string;
 	    driveId: string;
 	    fileId: string;
@@ -1121,6 +1127,10 @@ export namespace model {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.binId = source["binId"];
+	        this.binName = source["binName"];
+	        this.binRoot = source["binRoot"];
+	        this.parentName = source["parentName"];
 	        this.userId = source["userId"];
 	        this.driveId = source["driveId"];
 	        this.fileId = source["fileId"];
@@ -2044,6 +2054,7 @@ export namespace model {
 export namespace store {
 	
 	export class AccountRecordCounts {
+	    managed: number;
 	    deletions: number;
 	    finished: number;
 	    pending: number;
@@ -2054,6 +2065,7 @@ export namespace store {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.managed = source["managed"];
 	        this.deletions = source["deletions"];
 	        this.finished = source["finished"];
 	        this.pending = source["pending"];

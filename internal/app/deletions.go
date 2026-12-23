@@ -12,7 +12,17 @@ func (a *App) ListDeletionHistory(userID, driveID string) ([]model.DeletionRecor
 	if err != nil {
 		return nil, err
 	}
-	return storage.ListDeletionRecords(userID, driveID)
+	records, err := storage.ListDeletionRecords(userID, driveID)
+	if err != nil {
+		return nil, err
+	}
+	filtered := records[:0]
+	for _, record := range records {
+		if record.IDKind != "mnemo" {
+			filtered = append(filtered, record)
+		}
+	}
+	return filtered, nil
 }
 
 func (a *App) RestoreDeletionHistory(userID, driveID, fileID string) error {
@@ -57,4 +67,12 @@ func (a *App) OpenTrashWebsite(userID, driveID string) error {
 
 func (a *App) PreviewEnterpriseTrash(userID, driveID string) (*drive.TrashSnapshot, error) {
 	return drive.PreviewEnterpriseTrash(a.appContext(), userID, driveID)
+}
+
+func (a *App) ListManagedTrash(userID, driveID string) ([]model.DeletionRecord, error) {
+	return drive.ListManagedTrash(a.appContext(), userID, driveID)
+}
+
+func (a *App) ChangeManagedTrash(userID, driveID, action string, ids []string) error {
+	return drive.ChangeManagedTrash(a.appContext(), userID, driveID, action, ids)
 }

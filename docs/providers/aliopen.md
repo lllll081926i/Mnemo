@@ -98,13 +98,17 @@ SetConflictPolicies(["refuse", "rename", "skip", "overwrite"])
 
 ---
 
-## 8. 回收站（aliopen.go）
+## 8. 回收站
+
+选择「Mnemo 回收站」时，应用将文件或文件夹移入同一空间根目录下的「Mnemo 回收站-随机后缀」文件夹。资源盘和备份盘独立。应用先记录原父目录和文件 ID，再移动并按 ID 复查。还原遇到重名时停止。文件仍占用网盘空间，在其他设备可见。勿共享或移动专用目录。移除账号会丢失本机原位置记录，仍可从专用目录手动移回。已用模拟接口验证资源盘移入、列表、原地还原及转入原生回收站。
+
+下表为原生回收站能力。
 
 | 操作 | 状态 | Go 证据 | 差距 |
 |------|:----:|---------|------|
 | Trash | ✅ | `aliopen.go:352-361` recyclebin/trash | 无 |
 | Delete | ✅ | `aliopen.go:363-372` delete | 无 |
-| ListTrash | 官网入口 | 当前 Open 授权没有回收站列表接口，侧栏显示「官网回收站」 | 需要在官网读取 |
+| ListTrash | 官网入口 | 本机记录只包含通过应用执行的删除。官网入口打开阿里云盘主页，请在网页内选择回收站 | 需要在官网读取 |
 | Restore | 官网入口 | 不再将 Open access token 发送到原生网页登录接口 | 需要在官网恢复 |
 
 2026-10-30 核验：[Open 平台](https://www.alipan.com/developer)。未授权探测中，普通 Open 文件列表路由返回令牌校验错误，`openFile/recyclebin/list` 与 `openFile/recyclebin/restore` 返回路由不存在。旧实现从不存在的 Open 路由切换到原生网页接口，但两者使用不同的授权凭据。已移除该回退，回归测试确保回收站读取和恢复不发起这些请求。移入回收站仍使用已支持的 `openFile/recyclebin/trash`。未执行真实账号恢复写入。

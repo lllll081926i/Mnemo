@@ -121,6 +121,13 @@ func (e *Engine) Run(ctx context.Context, cfg Config) error {
 // relative path (slash-joined) in RemoteName. It recurses into IsDir entries
 // returned by drive.ListDir so that nested subdirectories are not skipped.
 func remoteTree(ctx context.Context, cfg Config) ([]Entry, error) {
+	bins, err := drive.ManagedTrashFolders(cfg.UserID, cfg.DriveID)
+	if err != nil {
+		return nil, err
+	}
+	if bins[cfg.RemoteDir] {
+		return nil, fmt.Errorf("不能将 Mnemo 回收站作为同步目录")
+	}
 	var out []Entry
 	visited := map[string]bool{}
 	var walk func(parentID, relPrefix string) error
@@ -141,6 +148,9 @@ func remoteTree(ctx context.Context, cfg Config) ([]Entry, error) {
 		}
 		seen := map[string]bool{}
 		for _, f := range files {
+			if f.IsDir && bins[f.FileID] {
+				continue
+			}
 			if strings.TrimSpace(f.FileID) == "" || f.Name == "" || strings.ContainsAny(f.Name, "/\\") || seen[f.Name] {
 				return fmt.Errorf("网盘目录含重名文件、无效名称或空 ID，无法同步: %s/%s", relPrefix, f.Name)
 			}

@@ -796,6 +796,15 @@ func DeleteBatchContext(ctx context.Context, userID, driveID string, fileIDs []F
 		}
 		return journaledTrash(ctx, d, c, plainIDs)
 	}
+	if d.Capabilities().ManagedTrash {
+		ids := make([]string, 0, len(fileIDs))
+		for _, ref := range fileIDs {
+			ids = append(ids, ref.ID)
+		}
+		if err := protectManagedTrash(d, c, ids); err != nil {
+			return nil, err
+		}
+	}
 	return d.Delete(ctx, c, fileIDs)
 }
 
