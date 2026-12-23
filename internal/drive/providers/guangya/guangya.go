@@ -39,6 +39,7 @@ func init() {
 			"offlineDownload":     true,
 			"copy":                true,
 			"createShare":         true,
+			"importShare":         true,
 			"manageCreatedShares": true,
 			"cancelCreatedShares": true,
 			"shareExpiration":     true,
