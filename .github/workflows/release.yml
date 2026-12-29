@@ -20,6 +20,8 @@ env:
   GO_VERSION: '1.27.5'
   GOTOOLCHAIN: local
   NODE_VERSION: '24.22.0'
+  # 仅本次补丁暂停 macOS，构建与发布校验共用同一条件。
+  BUILD_MACOS: ${{ github.ref != 'refs/tags/v0.4.13' }}
 
 permissions:
   contents: read
@@ -28,6 +30,8 @@ jobs:
   quality:
     name: Quality gate
     runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
     env:
       GOFLAGS: -tags=webkit2_41
     steps:
@@ -56,6 +60,23 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: 选择本次构建平台
+        id: targets
+        shell: bash
+        run: |
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const targets = [
+            { name: 'Windows x64', os: 'windows-latest', platform: 'windows/amd64', artifact: 'Mnemo-windows-x64', kind: 'windows' },
+            { name: 'Windows arm64', os: 'windows-latest', platform: 'windows/arm64', artifact: 'Mnemo-windows-arm64', kind: 'windows' },
+            { name: 'Linux x64', os: 'ubuntu-latest', platform: 'linux/amd64', artifact: 'Mnemo-linux-x64', kind: 'linux' },
+            { name: 'Linux arm64', os: 'ubuntu-24.04-arm', platform: 'linux/arm64', artifact: 'Mnemo-linux-arm64', kind: 'linux' },
+          ]
+          if (process.env.BUILD_MACOS === 'true') {
+            targets.push({ name: 'macOS arm64', os: 'macos-15', platform: 'darwin/arm64', artifact: 'Mnemo-macos-arm64', kind: 'macos' })
+          }
+          console.log('matrix=' + JSON.stringify({ include: targets }))
+          NODE
 
       - name: Verify release version consistency
         shell: bash
@@ -140,33 +161,7 @@ jobs:
     needs: quality
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-            platform: windows/amd64
-            artifact: Mnemo-windows-x64
-            kind: windows
-          - name: Windows arm64
-            os: windows-latest
-            platform: windows/arm64
-            artifact: Mnemo-windows-arm64
-            kind: windows
-          - name: Linux x64
-            os: ubuntu-latest
-            platform: linux/amd64
-            artifact: Mnemo-linux-x64
-            kind: linux
-          - name: Linux arm64
-            os: ubuntu-24.04-arm
-            platform: linux/arm64
-            artifact: Mnemo-linux-arm64
-            kind: linux
-          - name: macOS arm64
-            os: macos-15
-            platform: darwin/arm64
-            artifact: Mnemo-macos-arm64
-            kind: macos
+      matrix: ${{ fromJSON(needs.quality.outputs.targets) }}
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -399,10 +394,11 @@ jobs:
             Mnemo-linux-arm64.pkg.tar.zst
             Mnemo-linux-arm64.AppImage
             Mnemo-linux-arm64.tar.gz
-            Mnemo-macos-arm64.dmg
-            Mnemo-macos-arm64.tar.gz
             Mnemo-compliance.tar.gz
           )
+          if [[ "$BUILD_MACOS" == 'true' ]]; then
+            expected_assets+=(Mnemo-macos-arm64.dmg Mnemo-macos-arm64.tar.gz)
+          fi
           for asset in "${expected_assets[@]}"; do
             test -s "release-assets/$asset"
           done
